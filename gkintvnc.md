@@ -49,3 +49,8 @@
      `website/sitemap.xml`（`npm run build` → `validate` → `count-files`）
 - 検証: `linux/scripts/check.sh`（fmt / check / test / clippy -D warnings）。
   モックサーバーは `linux/tests/mock_rfb.py`。
+- 追補（2026-12-23）: 初回接続40秒問題の修正 `f7b19bd`（再接続時の初回要求を
+  インクリメンタル化し、消灯中のMacの起床待ちを15秒タイムアウト切断→再接続
+  ループなしで待てるようにした）。Release 資産は修正版へ差し替え済み
+  （.deb SHA-256 `06361aaa…ad0108` / 3,655,456 bytes、AppImage `698bafcc…ebdd`）、
+  紹介サイトの SHA・fileSize も追随（studio-rizi `c19841c`）。
