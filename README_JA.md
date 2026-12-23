@@ -22,6 +22,16 @@ UI は**日本語・英語の両方に完全対応**しています。接続一�
 
 DMG は **ad-hoc 署名であり、Apple 公証は行っていません**。初回起動は右クリック→「開く」、または「システム設定 → プライバシーとセキュリティ」で許可してください。再ビルドごとに署名が変わるため、Keychain が再度許可を求める場合があります。
 
+## GlintVNC for Linux（Linux 版）
+
+**Debian 13 / x86_64** 向けの Linux 版が [`linux/`](linux/README_JA.md) にあります
+（Rust ワークスペース: `rfb-protocol` コア + winit/egui GUI）。Tight / Hextile
+エンコーディング、US/UK/JIS/Apple の物理キー位置ベースのキーボードプリセット 5 種と
+ボタンだけの割当ピッカー、クリップボード常時共有、複数ウィンドウ同時接続に対応します。
+リリースは本リポジトリで `linux-v<バージョン>` タグを付与し、`.deb` と AppImage を
+同梱します。詳細は [`linux/README_JA.md`](linux/README_JA.md)（英語版は
+[`linux/README.md`](linux/README.md)）を参照してください。
+
 ## ソースからビルド
 
 ```sh

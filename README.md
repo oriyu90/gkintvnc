@@ -22,6 +22,16 @@ Download `GlintVNC-1.0.0-macOS-x86_64.dmg` from the [v1.0.0 release](https://git
 
 The DMG is **ad-hoc signed and not Apple-notarized**. On first launch, right-click the app and choose **Open** (or allow it in **System Settings → Privacy & Security**). Because the ad-hoc signature changes with every rebuild, macOS Keychain may ask for approval again after installing a new build.
 
+## GlintVNC for Linux
+
+A Linux edition for **Debian 13 / x86_64** lives in [`linux/`](linux/README.md)
+(Rust workspace: `rfb-protocol` core + winit/egui GUI). It adds Tight/Hextile
+encodings, five physical-key keyboard presets (US/UK/JIS/Apple) with a
+buttons-only remap picker, always-on clipboard sharing, and simultaneous
+multi-window connections. Releases are tagged `linux-v<version>` in this
+repository and ship a `.deb` and an AppImage. See [`linux/README.md`](linux/README.md)
+(or [`linux/README_JA.md`](linux/README_JA.md)) for details.
+
 ## Build from source
 
 ```sh
