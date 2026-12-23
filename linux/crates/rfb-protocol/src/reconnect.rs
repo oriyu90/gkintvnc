@@ -177,8 +177,17 @@ impl ReconnectingSession {
                 self.fb_w = w;
                 self.fb_h = h;
                 self.display_name = session.server_name().to_string();
-                // Full resync: non-incremental update for the whole screen.
-                session.request_update(false, 0, 0, w as u16, h as u16);
+                // Full resync: incremental update for the whole screen.
+                // A fresh connection has no server-side diff state, so an
+                // incremental full-screen request returns the complete
+                // frame (verified against macOS Screen Sharing and
+                // x11vnc-class servers). Incremental also matters for
+                // asleep displays: it does not arm the idle timer, so a
+                // server that needs tens of seconds to wake its display
+                // is waited out on this same connection instead of being
+                // killed at the idle timeout and reconnect-looped (each
+                // cycle restarting the wake-up and the backoff).
+                session.request_update(true, 0, 0, w as u16, h as u16);
                 Self::copy_all_out(&session, fb_out);
                 self.session = Some(session);
                 self.attempt = 0;
