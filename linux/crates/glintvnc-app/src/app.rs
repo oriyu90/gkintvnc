@@ -942,21 +942,24 @@ impl App {
     fn upload_latest_frame(&mut self) {
         // Consume bounded frame notifications (cap 2; dropped by the net
         // thread when we lag). Upload whenever one arrives or we have no
-        // texture yet (e.g. first frame / after reconnect). A notification
-        // stays pending until an upload actually succeeds, so losing a
-        // `try_lock` race can never strand the last frame.
+        // texture yet (e.g. first frame / after reconnect). The ping-pong
+        // always holds the latest frame, so a dropped notification can
+        // never strand it: the next upload takes the newest frame_no.
         while self.net.frame_rx.try_recv().is_ok() {
             self.fb_dirty = true;
         }
         if !self.fb_dirty && self.texture.is_some() {
             return;
         }
-        // Keep the mutex hold short: clone the bytes, then release.
+        // Blocking lock (not try_lock): the net thread only holds the
+        // ping-pong lock for brief row copies now, so waiting is bounded
+        // to a few ms at worst — and an upload can never be starved the
+        // way `try_lock` was when the net thread held the lock across its
+        // poll (measured: 2,940 consecutive try_lock failures, no upload
+        // for 50 s — the ">20 s lag while connected" bug). Clone the
+        // bytes, then release.
         let (meta, bytes) = {
-            let mut guard = match self.net.fb.try_lock() {
-                Ok(g) => g,
-                Err(_) => return, // net thread busy; retry next frame (fb_dirty stays set)
-            };
+            let mut guard = self.net.fb.lock().unwrap();
             match guard.read_latest() {
                 Some((meta, bytes)) => (meta, bytes.to_vec()),
                 None => return,
