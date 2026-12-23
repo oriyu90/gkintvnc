@@ -110,6 +110,78 @@ impl WheelState {
     }
 }
 
+/// Display texture tile size (fb pixels): the framebuffer is split
+/// into a grid of these; only tiles intersecting a dirty rect are
+/// re-uploaded, so a cursor move / clock tick costs one 256×256
+/// upload instead of the whole 1920×1080 frame.
+pub const TILE_SIZE: u32 = 256;
+
+/// Tile rectangles `(x, y, w, h)` covering a `w`×`h` framebuffer in
+/// row-major order. Edge tiles are clipped to the frame.
+pub fn tile_rects(w: u32, h: u32) -> Vec<(u32, u32, u32, u32)> {
+    let mut out = Vec::new();
+    let mut y = 0;
+    while y < h {
+        let th = TILE_SIZE.min(h - y);
+        let mut x = 0;
+        while x < w {
+            let tw = TILE_SIZE.min(w - x);
+            out.push((x, y, tw, th));
+            x += tw.max(1);
+        }
+        y += th.max(1);
+    }
+    out
+}
+
+/// True when `(x,y,w,h)` intersects any rect in `rects`.
+pub fn rects_intersect(x: u32, y: u32, w: u32, h: u32, rects: &[(u32, u32, u32, u32)]) -> bool {
+    rects.iter().any(|&(rx, ry, rw, rh)| {
+        x < rx.saturating_add(rw)
+            && rx < x.saturating_add(w)
+            && y < ry.saturating_add(rh)
+            && ry < y.saturating_add(h)
+    })
+}
+
+/// Gather one tile's pixels (RGBA8888, tightly packed tile rows) from
+/// the full framebuffer stride. Out-of-range parts are zero-filled.
+pub fn gather_tile(src: &[u8], fb_w: u32, tile: (u32, u32, u32, u32)) -> Vec<u8> {
+    let (x, y, tw, th) = tile;
+    let stride = fb_w as usize * 4;
+    let mut out = vec![0u8; tw as usize * th as usize * 4];
+    if stride == 0 {
+        return out;
+    }
+    for row in 0..th {
+        let so = (y + row) as usize * stride + x as usize * 4;
+        let eo = so + tw as usize * 4;
+        if eo <= src.len() {
+            out[row as usize * tw as usize * 4..(row as usize + 1) * tw as usize * 4]
+                .copy_from_slice(&src[so..eo]);
+        }
+    }
+    out
+}
+
+/// Sub-rect of `dest` (the whole framebuffer's screen rect) occupied
+/// by one tile — proportional mapping, used for both Fit (uniform
+/// scale) and Stretch; 1:1 is just dest == fb size in points.
+pub fn tile_dest_rect(dest: Rect, fb_size: (u32, u32), tile: (u32, u32, u32, u32)) -> Rect {
+    let (fw, fh) = (fb_size.0.max(1) as f32, fb_size.1.max(1) as f32);
+    let (x, y, tw, th) = tile;
+    Rect::from_min_max(
+        Pos2::new(
+            dest.min.x + dest.width() * (x as f32 / fw),
+            dest.min.y + dest.height() * (y as f32 / fh),
+        ),
+        Pos2::new(
+            dest.min.x + dest.width() * ((x + tw) as f32 / fw),
+            dest.min.y + dest.height() * ((y + th) as f32 / fh),
+        ),
+    )
+}
+
 /// egui pointer button → VNC button bit (1=left, 2=middle, 4=right).
 pub fn pointer_bit(button: egui::PointerButton) -> u8 {
     match button {
@@ -188,6 +260,45 @@ mod tests {
         assert!(w.pending.is_empty());
         w.feed(0.0, 49.0);
         assert!(w.pending.is_empty(), "clear() must reset the remainder too");
+    }
+
+    #[test]
+    fn tile_grid_covers_frame() {
+        let tiles = tile_rects(1920, 1080);
+        assert_eq!(tiles.len(), 8 * 5);
+        // Row-major: first & last-extent checks incl. clipped edges.
+        assert_eq!(tiles[0], (0, 0, 256, 256));
+        assert_eq!(tiles[7], (1792, 0, 128, 256));
+        assert_eq!(*tiles.last().unwrap(), (1792, 1024, 128, 56));
+        let area: u32 = tiles.iter().map(|t| t.2 * t.3).sum();
+        assert_eq!(area, 1920 * 1080);
+        // Small frame: single partial tile.
+        assert_eq!(tile_rects(100, 50), vec![(0, 0, 100, 50)]);
+        assert!(tile_rects(0, 0).is_empty());
+    }
+
+    #[test]
+    fn gather_tile_strides_and_dest_mapping() {
+        // 4x2 frame, pixel value = global pixel index.
+        let mut src = vec![0u8; 4 * 2 * 4];
+        for i in 0..8 {
+            src[i * 4..i * 4 + 4].fill(i as u8);
+        }
+        let t = gather_tile(&src, 4, (2, 0, 2, 2));
+        assert_eq!(t.len(), 16);
+        assert_eq!(&t[0..4], &[2, 2, 2, 2]);
+        assert_eq!(&t[4..8], &[3, 3, 3, 3]);
+        assert_eq!(&t[8..12], &[6, 6, 6, 6]);
+        assert_eq!(&t[12..16], &[7, 7, 7, 7]);
+
+        let dest = Rect::from_min_size(Pos2::new(10.0, 20.0), Vec2::new(400.0, 200.0));
+        let sub = tile_dest_rect(dest, (4, 2), (2, 0, 2, 2));
+        assert_eq!(sub.min, Pos2::new(210.0, 20.0));
+        assert_eq!(sub.max, Pos2::new(410.0, 220.0));
+
+        assert!(rects_intersect(256, 0, 256, 256, &[(300, 10, 5, 5)]));
+        assert!(!rects_intersect(256, 0, 256, 256, &[(0, 0, 256, 256)])); // touching edge only
+        assert!(!rects_intersect(0, 0, 10, 10, &[]));
     }
 
     #[test]

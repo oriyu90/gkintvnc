@@ -4,14 +4,14 @@
 //! * Decoded frames go out through a **bounded (cap 2)** notification channel —
 //!   if the UI lags, notifications are dropped, never queued up.
 //! * The framebuffer itself lives in a **ping-pong double buffer**
-//!   (`Arc<Mutex<PingPong>>`): the net thread decodes into its own scratch
-//!   buffer (no lock held while polling the socket — holding the ping-pong
-//!   lock across the poll starved the UI's texture upload for 20 s+), then
-//!   briefly locks to copy the changed rows into the write slot and flip.
-//!   Seeding the flipped slot copies only the rows the last update rewrote
-//!   (`mark_rows` / `mark_full`), not the whole frame — the old full-frame
-//!   memcpy per rect batch is gone. The UI holds the lock only to memcpy
-//!   one slot.
+//!   (`Arc<Mutex<PingPong>>`): the net thread polls *without* holding
+//!   the ping-pong lock (holding it across the poll starved the UI's
+//!   texture upload for 20 s+), then briefly locks to copy exactly the
+//!   decoded rectangle's columns from the session framebuffer into the
+//!   write slot, mark it dirty and flip (single copy, rectangle-only).
+//!   Seeding the flipped slot copies only the rows the last update
+//!   rewrote (`mark_rows` / `mark_full`), not the whole frame. The UI
+//!   drains dirty rects and re-uploads only intersecting texture tiles.
 //! * On disconnect the thread releases all inputs before reconnecting.
 
 use std::sync::mpsc::{Receiver, Sender, SyncSender, TrySendError};
@@ -109,6 +109,14 @@ pub struct PingPong {
     /// reporting hook pinning the dirty-row seeding improvement
     /// (see `pingpong_seed_copies_only_dirty_rows`).
     copied_bytes: u64,
+    /// Rectangles (x, y, w, h) changed since the UI last drained them —
+    /// drives tiled texture uploads (only intersecting tiles refresh).
+    /// Accumulated under the same lock hold as the pixel copy + publish,
+    /// so a drain can never observe a rect whose pixels are not yet in
+    /// the latest slot. Capped: past the cap it collapses to `dirty_full`.
+    dirty_rects: Vec<(u32, u32, u32, u32)>,
+    /// Whole frame changed since the last drain (resize / full copy).
+    dirty_full: bool,
 }
 
 impl PingPong {
@@ -122,6 +130,8 @@ impl PingPong {
             counter: 0,
             written: [Written::default(), Written::default()],
             copied_bytes: 0,
+            dirty_rects: Vec::new(),
+            dirty_full: true, // nothing uploaded yet: first drain is full
         }
     }
 
@@ -180,26 +190,49 @@ impl PingPong {
         }
     }
 
-    /// Copy the rows of one decoded rectangle from the net thread's
-    /// scratch buffer into the write slot (the slot is prepared first, so
-    /// on a dimension change it starts wiped — same semantics the old
-    /// lock-held poll had). Marks those rows for the sibling reseed.
-    pub fn copy_rect_rows(&mut self, src: &[u8], w: u32, h: u32, y: u32, rect_h: u32) {
+    /// Copy exactly one decoded rectangle's columns from the session
+    /// framebuffer composite into the write slot. Only the rectangle's
+    /// own pixels are touched — columns outside it keep the slot's
+    /// previous composite. (Copying whole rows instead clobbered
+    /// same-row neighbours with stale scratch content whenever a
+    /// server sent tiled rects sharing rows: the residual-image bug.)
+    /// Marks the rows for the sibling reseed and records the rect as
+    /// dirty for the UI's tiled texture upload.
+    #[allow(clippy::too_many_arguments)] // rect coords + dims; a struct would not clarify
+    pub fn copy_rect_columns(
+        &mut self,
+        src: &[u8],
+        w: u32,
+        h: u32,
+        x: u32,
+        y: u32,
+        rect_w: u32,
+        rect_h: u32,
+    ) {
         let stride = w as usize * rfb_link::BYTES_PER_PIXEL;
         let slot = self.prepare(w, h);
+        let x0 = x as usize * rfb_link::BYTES_PER_PIXEL;
+        let seg = rect_w as usize * rfb_link::BYTES_PER_PIXEL;
         for row in y..y.saturating_add(rect_h) {
-            let so = row as usize * stride;
-            let eo = so + stride;
+            let so = row as usize * stride + x0;
+            let eo = so + seg;
             if eo <= slot.len() && eo <= src.len() {
                 slot[so..eo].copy_from_slice(&src[so..eo]);
             }
         }
         self.mark_rows(y, y.saturating_add(rect_h));
+        // UI dirty tracking (bounded: collapse to full past the cap).
+        if self.dirty_rects.len() > 512 {
+            self.dirty_full = true;
+            self.dirty_rects.clear();
+        } else if !self.dirty_full {
+            self.dirty_rects.push((x, y, rect_w, rect_h));
+        }
     }
 
-    /// Copy a whole decoded frame (reconnect / resize full-frame copy by
-    /// `poll_rgba`) from the scratch buffer into the write slot and mark
-    /// the slot fully rewritten for the sibling reseed.
+    /// Copy a whole decoded frame (reconnect / resize) into the write
+    /// slot and mark the slot fully rewritten for the sibling reseed
+    /// (and fully dirty for the UI's tiled textures).
     pub fn copy_full_from(&mut self, src: &[u8], w: u32, h: u32) {
         let slot = self.prepare(w, h);
         let n = slot.len().min(src.len());
@@ -207,13 +240,22 @@ impl PingPong {
         self.mark_full();
     }
 
+    /// Drain the UI-visible dirty set: `(full_frame, rects)`.
+    pub fn take_dirty(&mut self) -> (bool, Vec<(u32, u32, u32, u32)>) {
+        let full = self.dirty_full;
+        self.dirty_full = false;
+        (full, std::mem::take(&mut self.dirty_rects))
+    }
+
     /// Record that the whole current write slot was rewritten (resize /
-    /// reconnect full-frame copy by `poll_rgba`): the next publish reseeds
-    /// the inactive slot completely.
+    /// reconnect full-frame copy): the next publish reseeds the inactive
+    /// slot completely, and the UI treats the frame as fully dirty.
     pub fn mark_full(&mut self) {
         let w = &mut self.written[self.write_slot];
         w.full = true;
         w.ranges.clear();
+        self.dirty_full = true;
+        self.dirty_rects.clear();
     }
 
     /// Net thread: call after writing pixels into the buffer returned by
@@ -446,10 +488,6 @@ fn run_net_thread(
     idle_ping_interval: Duration,
 ) {
     let mut st = SessionState::default();
-    // Net-thread-owned decode scratch: `poll_rgba` writes decoded rows
-    // here. The ping-pong lock is taken only afterwards, briefly, to copy
-    // the changed rows into the write slot (see `handle_event`).
-    let mut decode_buf: Vec<u8> = Vec::new();
     loop {
         // Service commands. The timeout only bounds how long the thread
         // sleeps *without* anything to do — any command wakes `recv_timeout`
@@ -521,26 +559,52 @@ fn run_net_thread(
                     guard.set_meta(w, h);
                 }
             }
-            let need = w as usize * h as usize * rfb_link::BYTES_PER_PIXEL;
-            if decode_buf.len() != need {
-                decode_buf.resize(need, 0);
-            }
-            // Poll WITHOUT holding the ping-pong lock. The previous code
-            // locked the ping-pong and held it across this poll (up to the
-            // 8 ms wait plus decode, then immediately re-locked next
-            // iteration), so the lock duty cycle was ~100% and the UI
-            // thread's `try_lock` in `upload_latest_frame` starved —
-            // measured 2,940 consecutive failures and no texture upload
-            // for 50 s while the protocol path itself answered in ~40 ms.
-            // That was the ">20 s lag while connected" bug: input reached
-            // the server promptly, only the display update was starved.
-            let res = rfb_link::poll(session, Duration::from_millis(8), &mut decode_buf);
+            // Poll WITHOUT holding the ping-pong lock (holding it across
+            // the poll starved the UI's texture upload — the ">20 s lag"
+            // bug). `poll_event` decodes into the session's own
+            // framebuffer; afterwards we take the lock briefly, copy
+            // exactly the decoded rectangle's columns from there into
+            // the write slot, mark it dirty and publish — one copy
+            // total, no scratch buffer, no whole-row clobbering.
+            let res = rfb_link::poll_event(session, Duration::from_millis(8));
             match res {
                 Ok(Some(event)) => {
                     st.consecutive_errors = 0;
                     // Any server data resets the idle-ping clock (R2).
                     st.last_server_data = Some(Instant::now());
-                    if handle_event(event, &mut st, &event_tx, &fb, &frame_tx, &decode_buf) {
+                    // Apply pixels to the ping-pong before handing the
+                    // event on (session borrow ends here; `handle_event`
+                    // needs `&mut st` for requests/notifications).
+                    let applied_frame_no = match &event {
+                        rfb_link::Event::Frame(rect) => {
+                            let src = rfb_link::framebuffer(session);
+                            let mut guard = fb.lock().unwrap();
+                            let (w2, h2) = st.size;
+                            guard.copy_rect_columns(
+                                src,
+                                w2,
+                                h2,
+                                u32::from(rect.x),
+                                u32::from(rect.y),
+                                u32::from(rect.width),
+                                u32::from(rect.height),
+                            );
+                            guard.publish(w2, h2);
+                            Some(guard.meta[guard.latest.unwrap()].frame_no)
+                        }
+                        rfb_link::Event::Connected { width, height, .. }
+                        | rfb_link::Event::DesktopSize { width, height } => {
+                            let src = rfb_link::framebuffer(session);
+                            let mut guard = fb.lock().unwrap();
+                            guard.copy_full_from(src, *width, *height);
+                            if let rfb_link::Event::DesktopSize { .. } = &event {
+                                guard.set_meta(*width, *height);
+                            }
+                            None
+                        }
+                        _ => None,
+                    };
+                    if handle_event(event, &mut st, &event_tx, &fb, &frame_tx, applied_frame_no) {
                         return;
                     }
                 }
@@ -760,13 +824,16 @@ fn disconnect(st: &mut SessionState, event_tx: &Sender<NetEvent>, reason: String
 }
 
 /// Returns true if the thread should exit.
+/// `applied_frame_no` is `Some(frame_no)` for `Frame` events whose
+/// pixels were already copied into the ping-pong and published by the
+/// caller (single lock hold, session borrow ended before this call).
 fn handle_event(
     event: rfb_link::Event,
     st: &mut SessionState,
     event_tx: &Sender<NetEvent>,
-    fb: &SharedFb,
+    _fb: &SharedFb,
     frame_tx: &SyncSender<FrameNotify>,
-    decode_buf: &[u8],
+    applied_frame_no: Option<u64>,
 ) -> bool {
     match event {
         rfb_link::Event::Connected {
@@ -781,13 +848,11 @@ fn handle_event(
             // idle-probe clock (R2).
             st.auth_guard.record(None);
             st.last_server_data = Some(Instant::now());
-            // The wrapper's self-reconnect path copies the whole internal
-            // framebuffer into the decode scratch with this event; copy it
-            // into the write slot and force a full reseed of the sibling at
-            // the next publish. (The app's own reconnect goes through
+            // Pixels were already applied to the ping-pong by the caller
+            // (`copy_full_from` + full-dirty mark). Nothing else to do
+            // here for rendering. (The app's own reconnect goes through
             // `connect()` instead, which never produces this event —
             // defensive handling regardless.)
-            fb.lock().unwrap().copy_full_from(decode_buf, width, height);
             let _ = event_tx.send(NetEvent::Connected {
                 width,
                 height,
@@ -803,17 +868,9 @@ fn handle_event(
             }
         }
         rfb_link::Event::Frame(rect) => {
-            // Pixels were written into the net thread's decode scratch by
-            // poll() (no lock held). Brief lock: copy exactly the rows
-            // `poll_rgba` rewrote into the write slot (which also marks
-            // them so the publish seeds only those rows into the sibling —
-            // the old code copied the full frame on every publish).
-            let mut guard = fb.lock().unwrap();
+            // Pixels already copied + published by the caller.
             let (w, h) = st.size;
-            guard.copy_rect_rows(decode_buf, w, h, u32::from(rect.y), u32::from(rect.height));
-            guard.publish(w, h);
-            let frame_no = guard.meta[guard.latest.unwrap()].frame_no;
-            drop(guard);
+            let frame_no = applied_frame_no.unwrap_or(0);
             if frame_no <= 5 {
                 log::debug!(
                     "net Frame rect={rect:?} frame_no={frame_no} awaiting={}",
@@ -840,15 +897,8 @@ fn handle_event(
         rfb_link::Event::DesktopSize { width, height } => {
             log::debug!("net DesktopSize {width}x{height}");
             st.size = (width, height);
-            let mut guard = fb.lock().unwrap();
-            // `poll_rgba` copied the whole (new) framebuffer into the
-            // decode scratch on this event: copy it into the write slot
-            // (marking it full so the next publish reseeds the sibling;
-            // the upcoming `prepare` with the new dimensions will wipe
-            // the write slot anyway — belt and braces).
-            guard.copy_full_from(decode_buf, width, height);
-            guard.set_meta(width, height);
-            drop(guard);
+            // Pixels/meta already applied by the caller (full copy +
+            // set_meta under the same lock hold).
             let _ = event_tx.send(NetEvent::DesktopResized { width, height });
             // DesktopSize ends the update: kick the next one going.
             if let Some(s) = st.session.as_mut() {
@@ -1097,41 +1147,90 @@ mod tests {
         assert!(buf.iter().all(|&b| b == 3));
     }
 
-    /// Regression for the lock-starvation fix: the net thread now decodes
-    /// into a scratch buffer and copies rows into the ping-pong.
-    /// `copy_rect_rows` must land exactly the rectangle's rows (composed
-    /// over the previous frame), and `copy_full_from` must replace the
-    /// whole slot. Publish after each copy must yield a complete frame.
+    /// Regression for the lock-starvation fix + residual-image fix:
+    /// the net thread copies exactly a decoded rectangle's columns
+    /// from the session framebuffer into the ping-pong. Columns/rows
+    /// outside the rectangle must keep the previous composite —
+    /// including when tiled rects share rows (the whole-row copy used
+    /// to clobber same-row neighbours with stale scratch content).
+    /// `copy_full_from` must replace the whole slot.
     #[test]
-    fn copy_from_scratch_composes_frames() {
+    fn copy_rect_columns_composes_without_clobbering() {
         let (w, h) = (4u32, 3u32);
         let mut pp = PingPong::new();
-        // Full frame from scratch (all 7s), then publish.
-        let scratch_full = vec![7u8; (w * h * 4) as usize];
-        pp.copy_full_from(&scratch_full, w, h);
+        // Full frame (all 7s), then publish; drain the full-dirty mark.
+        let full = vec![7u8; (w * h * 4) as usize];
+        pp.copy_full_from(&full, w, h);
         pp.publish(w, h);
         let (meta, buf) = pp.read_latest().unwrap();
         assert_eq!(meta.frame_no, 1);
         assert!(buf.iter().all(|&b| b == 7));
+        let (is_full, rects) = pp.take_dirty();
+        assert!(is_full && rects.is_empty());
 
-        // Partial rect: rows 1..3 from a scratch whose row 1 is 9s and
-        // row 2 is 5s (row 0 differs too but must NOT be copied).
-        let mut scratch = vec![0u8; (w * h * 4) as usize];
-        for i in 0..w as usize {
-            scratch[w as usize * 4 + i * 4..w as usize * 4 + i * 4 + 4].fill(9);
-            scratch[2 * w as usize * 4 + i * 4..2 * w as usize * 4 + i * 4 + 4].fill(5);
+        // Session composite: rect columns (x=1..3, rows 1..3) are now
+        // 9 (row1) / 5 (row2); everything else differs from the slot
+        // (0) but is OUTSIDE the rectangle and must not be copied.
+        let mut src = vec![0u8; (w * h * 4) as usize];
+        for px in 1..3usize {
+            src[(w as usize + px) * 4..(w as usize + px) * 4 + 4].fill(9);
+            src[(2 * w as usize + px) * 4..(2 * w as usize + px) * 4 + 4].fill(5);
         }
-        pp.copy_rect_rows(&scratch, w, h, 1, 2);
+        pp.copy_rect_columns(&src, w, h, 1, 1, 2, 2);
         pp.publish(w, h);
         let (meta, buf) = pp.read_latest().unwrap();
         assert_eq!(meta.frame_no, 2);
-        assert!(buf[0..16].iter().all(|&b| b == 7), "row 0 untouched");
-        assert!(buf[16..32].iter().all(|&b| b == 9), "row 1 from rect");
-        assert!(buf[32..48].iter().all(|&b| b == 5), "row 2 from rect");
+        for px in 0..4usize {
+            assert_eq!(
+                &buf[px * 4..px * 4 + 4],
+                &[7, 7, 7, 7],
+                "row0 px{px} untouched"
+            );
+        }
+        for px in [0usize, 3] {
+            assert_eq!(
+                &buf[(w as usize + px) * 4..(w as usize + px) * 4 + 4],
+                &[7, 7, 7, 7],
+                "row1 neighbour px{px} must not be clobbered"
+            );
+            assert_eq!(
+                &buf[(2 * w as usize + px) * 4..(2 * w as usize + px) * 4 + 4],
+                &[7, 7, 7, 7],
+                "row2 neighbour px{px} must not be clobbered"
+            );
+        }
+        for px in 1..3usize {
+            assert_eq!(
+                &buf[(w as usize + px) * 4..(w as usize + px) * 4 + 4],
+                &[9, 9, 9, 9]
+            );
+            assert_eq!(
+                &buf[(2 * w as usize + px) * 4..(2 * w as usize + px) * 4 + 4],
+                &[5, 5, 5, 5]
+            );
+        }
+        // Dirty tracking recorded exactly this rect.
+        let (is_full, rects) = pp.take_dirty();
+        assert!(!is_full);
+        assert_eq!(rects, vec![(1, 1, 2, 2)]);
 
-        // Short scratch (clipped copy) must not panic and must not
-        // invent pixels beyond the source.
-        pp.copy_rect_rows(&scratch[..8], w, h, 0, 3);
+        // Sequential tiles sharing a row must compose, not clobber:
+        // tile A (x=0..2, row0 := 3), then tile B (x=2..4, row0 := 4).
+        let mut src2 = vec![0u8; (w * h * 4) as usize];
+        src2[0..8].fill(3);
+        pp.copy_rect_columns(&src2, w, h, 0, 0, 2, 1);
+        pp.publish(w, h);
+        let mut src3 = vec![0u8; (w * h * 4) as usize];
+        src3[8..16].fill(4);
+        pp.copy_rect_columns(&src3, w, h, 2, 0, 2, 1);
+        pp.publish(w, h);
+        let (_, buf) = pp.read_latest().unwrap();
+        assert!(buf[0..8].iter().all(|&b| b == 3), "tile A survives tile B");
+        assert!(buf[8..16].iter().all(|&b| b == 4), "tile B landed");
+        let _ = pp.take_dirty();
+
+        // Short source (clipped copy) must not panic.
+        pp.copy_rect_columns(&src[..8], w, h, 0, 0, 4, 3);
         pp.publish(w, h);
         let (_, buf) = pp.read_latest().unwrap();
         assert_eq!(buf.len(), (w * h * 4) as usize);

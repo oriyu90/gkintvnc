@@ -135,19 +135,41 @@ impl ReconnectingSession {
         timeout: Duration,
         fb_out: &mut [u8],
     ) -> Result<Option<Event>, Error> {
+        match self.poll_event(timeout)? {
+            Some(Event::Frame(rect)) => {
+                if let Some(session) = self.session.as_ref() {
+                    Self::copy_rect_out(session, fb_out, &rect);
+                }
+                Ok(Some(Event::Frame(rect)))
+            }
+            Some(ev @ (Event::Connected { .. } | Event::DesktopSize { .. })) => {
+                if let Some(session) = self.session.as_ref() {
+                    Self::copy_all_out(session, fb_out);
+                }
+                Ok(Some(ev))
+            }
+            other => Ok(other),
+        }
+    }
+
+    /// Poll one unit of protocol work *without* copying pixels out: the
+    /// decoded rectangle lands in the session's internal framebuffer
+    /// (read it via [`Self::framebuffer`]). This avoids the second
+    /// memcpy (`poll_rgba`'s rect copy into a caller scratch buffer,
+    /// which the caller then copied again into its display buffer) on
+    /// the hot path — callers with their own framebuffer compositing
+    /// copy the rectangle's columns exactly once, directly from
+    /// `framebuffer()`. Event semantics (pending queue, teardown,
+    /// reconnect) are identical to [`Self::poll_rgba`].
+    pub fn poll_event(&mut self, timeout: Duration) -> Result<Option<Event>, Error> {
         if let Some(ev) = self.pending.pop_front() {
             return Ok(Some(ev));
         }
         match self.session.as_mut() {
             Some(session) => match session.poll(timeout) {
-                Ok(Some(Event::Frame(rect))) => {
-                    Self::copy_rect_out(session, fb_out, &rect);
-                    Ok(Some(Event::Frame(rect)))
-                }
                 Ok(Some(Event::DesktopSize { width, height })) => {
                     self.fb_w = width;
                     self.fb_h = height;
-                    Self::copy_all_out(session, fb_out);
                     Ok(Some(Event::DesktopSize { width, height }))
                 }
                 Ok(other) => Ok(other),
@@ -156,13 +178,24 @@ impl ReconnectingSession {
                     Err(e)
                 }
             },
-            None => Ok(self.poll_disconnected(fb_out)),
+            None => Ok(self.poll_disconnected()),
+        }
+    }
+
+    /// The live session's decoded framebuffer (RGBA8888 composite), or
+    /// the preserved framebuffer of the last connection while
+    /// disconnected. Empty before the first connection.
+    pub fn framebuffer(&self) -> &[u8] {
+        match &self.session {
+            Some(session) => session.framebuffer(),
+            None => self.old_fb.as_deref().unwrap_or(&[]),
         }
     }
 
     /// Handle one poll while disconnected: retry the connection when its
     /// time has come, otherwise return immediately without blocking.
-    fn poll_disconnected(&mut self, fb_out: &mut [u8]) -> Option<Event> {
+    /// (No pixel copy: callers read the new session via `framebuffer()`.)
+    fn poll_disconnected(&mut self) -> Option<Event> {
         let deadline = self.next_retry?;
         if Instant::now() < deadline {
             return None;
@@ -188,7 +221,6 @@ impl ReconnectingSession {
                 // killed at the idle timeout and reconnect-looped (each
                 // cycle restarting the wake-up and the backoff).
                 session.request_update(true, 0, 0, w as u16, h as u16);
-                Self::copy_all_out(&session, fb_out);
                 self.session = Some(session);
                 self.attempt = 0;
                 Some(Event::Connected {

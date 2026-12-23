@@ -64,6 +64,22 @@ pub fn poll(
     session.poll_rgba(timeout, fb)
 }
 
+/// Poll without copying pixels out (hot path): the decoded rectangle is
+/// in the session's internal framebuffer; read it via [`framebuffer`]
+/// and copy exactly that rectangle's columns into the display buffer
+/// (one copy total instead of internal→scratch→display).
+pub fn poll_event(
+    session: &mut ReconnectingSession,
+    timeout: Duration,
+) -> Result<Option<Event>, Error> {
+    session.poll_event(timeout)
+}
+
+/// The session's decoded framebuffer composite (RGBA8888).
+pub fn framebuffer(session: &ReconnectingSession) -> &[u8] {
+    session.framebuffer()
+}
+
 /// Poll-session pacing hook: true while a requested update still has
 /// rectangles to deliver. Requesting again before it clears piles
 /// duplicate full-screen updates up on the server (multi-second lag),

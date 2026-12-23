@@ -15,7 +15,7 @@ use crate::net::{NetCommand, NetEvent, NetHandle};
 use crate::profile::{ConfigFile, DisplayScale, Profile};
 use crate::secrets::PasswordStore;
 use crate::ui_theme::{ACCENT, CARD_BG, ERROR_RED, OK_GREEN, PANEL_BG, WARN_BG};
-use crate::view::{pointer_bit, ViewTransform, WheelState};
+use crate::view::{self, pointer_bit, ViewTransform, WheelState};
 
 /// egui modifiers from a winit ModifiersState.
 pub fn to_egui_modifiers(m: ModifiersState) -> egui::Modifiers {
@@ -462,6 +462,13 @@ fn remap_row_valid(phys: &str, target: &str) -> (bool, bool) {
     )
 }
 
+/// One display-texture tile (see `view::tile_rects`): only tiles
+/// intersecting a dirty rect are re-gathered/re-uploaded per frame.
+pub struct FbTile {
+    rect: (u32, u32, u32, u32),
+    tex: Option<TextureHandle>,
+}
+
 pub struct App {
     pub ctx: Context,
     pub net: NetHandle,
@@ -484,10 +491,10 @@ pub struct App {
     pub sys_clip: SystemClipboard,
     /// Last system-clipboard poll instant (throttles `poll_system_clipboard`).
     last_clip_poll: Option<Instant>,
-    texture: Option<TextureHandle>,
-    tex_frame: Option<u64>,
-    /// A frame notification was received and not yet uploaded (kept across
-    /// frames when `try_lock` misses so a notification is never lost).
+    /// Tiled display textures for the current framebuffer size.
+    tiles: Vec<FbTile>,
+    tile_dims: (u32, u32),
+    /// A frame notification was received and not yet uploaded.
     fb_dirty: bool,
     pub editor: Option<Editor>,
     /// Remap row currently waiting for a key press in the profile editor
@@ -552,8 +559,8 @@ impl App {
             clipboard: ClipboardSync::new(true),
             sys_clip: SystemClipboard::new(),
             last_clip_poll: None,
-            texture: None,
-            tex_frame: None,
+            tiles: Vec::new(),
+            tile_dims: (0, 0),
             fb_dirty: false,
             editor: None,
             capturing_remap_row: None,
@@ -939,57 +946,80 @@ impl App {
         }
     }
 
+    /// All tiles created and uploaded (ready to paint).
+    fn tiles_ready(&self) -> bool {
+        !self.tiles.is_empty() && self.tiles.iter().all(|t| t.tex.is_some())
+    }
+
     fn upload_latest_frame(&mut self) {
         // Consume bounded frame notifications (cap 2; dropped by the net
-        // thread when we lag). Upload whenever one arrives or we have no
-        // texture yet (e.g. first frame / after reconnect). The ping-pong
-        // always holds the latest frame, so a dropped notification can
-        // never strand it: the next upload takes the newest frame_no.
+        // thread when we lag). Upload whenever one arrives or tiles are
+        // missing. The ping-pong always holds the latest frame and its
+        // dirty set, so a dropped notification can never strand pixels:
+        // the next upload drains the accumulated dirty rects.
         while self.net.frame_rx.try_recv().is_ok() {
             self.fb_dirty = true;
         }
-        if !self.fb_dirty && self.texture.is_some() {
+        if !self.fb_dirty && self.tiles_ready() {
             return;
         }
         // Blocking lock (not try_lock): the net thread only holds the
-        // ping-pong lock for brief row copies now, so waiting is bounded
-        // to a few ms at worst — and an upload can never be starved the
-        // way `try_lock` was when the net thread held the lock across its
-        // poll (measured: 2,940 consecutive try_lock failures, no upload
-        // for 50 s — the ">20 s lag while connected" bug). Clone the
-        // bytes, then release.
-        let (meta, bytes) = {
+        // ping-pong lock for brief rectangle copies now, so waiting is
+        // bounded to a few ms at worst — and an upload can never be
+        // starved the way `try_lock` was when the net thread held the
+        // lock across its poll (measured: 2,940 consecutive try_lock
+        // failures, no upload for 50 s — the ">20 s lag" bug).
+        //
+        // Only dirty tiles are gathered (stride copy out of the latest
+        // slot) — no full-frame clone. A 28×28 clock tick now costs one
+        // 256×256 tile instead of copying + uploading 8.3 MB.
+        let gathered: Vec<(usize, Vec<u8>, u32, u32)> = {
             let mut guard = self.net.fb.lock().unwrap();
-            match guard.read_latest() {
-                Some((meta, bytes)) => (meta, bytes.to_vec()),
-                None => return,
+            // Validate dimensions first (copy scalars out, ending the
+            // slot borrow) so a resize-in-flight does not drain dirty.
+            let meta = match guard.read_latest() {
+                Some((meta, bytes))
+                    if meta.width > 0
+                        && meta.height > 0
+                        && bytes.len() == (meta.width as usize) * (meta.height as usize) * 4 =>
+                {
+                    meta
+                }
+                _ => return, // no frame yet or inconsistent; retry next frame
+            };
+            if (meta.width, meta.height) != self.tile_dims {
+                self.tile_dims = (meta.width, meta.height);
+                self.tiles = view::tile_rects(meta.width, meta.height)
+                    .into_iter()
+                    .map(|rect| FbTile { rect, tex: None })
+                    .collect();
             }
+            let (full, dirty) = guard.take_dirty();
+            let bytes = guard.read_latest().expect("validated above").1;
+            let mut out = Vec::new();
+            for (i, tile) in self.tiles.iter().enumerate() {
+                let (x, y, tw, th) = tile.rect;
+                if tile.tex.is_none() || full || view::rects_intersect(x, y, tw, th, &dirty) {
+                    out.push((i, view::gather_tile(bytes, meta.width, tile.rect), tw, th));
+                }
+            }
+            out
         };
-        if self.tex_frame == Some(meta.frame_no) && self.texture.is_some() {
-            self.fb_dirty = false;
-            return;
-        }
-        if (meta.width == 0 || meta.height == 0)
-            || bytes.len() != (meta.width as usize) * (meta.height as usize) * 4
-        {
-            return; // inconsistent (e.g. remote resize in flight); retry next frame
-        }
         self.fb_dirty = false;
-        let image = egui::ColorImage::from_rgba_unmultiplied(
-            [meta.width as usize, meta.height as usize],
-            &bytes,
-        );
-        match &mut self.texture {
-            Some(tex) => tex.set(image, TextureOptions::NEAREST),
-            None => {
-                self.texture = Some(self.ctx.load_texture(
-                    "glintvnc-fb",
-                    image,
-                    TextureOptions::NEAREST,
-                ));
+        for (i, pixels, tw, th) in gathered {
+            let image =
+                egui::ColorImage::from_rgba_unmultiplied([tw as usize, th as usize], &pixels);
+            match &mut self.tiles[i].tex {
+                Some(tex) => tex.set(image, TextureOptions::NEAREST),
+                None => {
+                    self.tiles[i].tex = Some(self.ctx.load_texture(
+                        format!("glintvnc-tile-{i}"),
+                        image,
+                        TextureOptions::NEAREST,
+                    ));
+                }
             }
         }
-        self.tex_frame = Some(meta.frame_no);
         self.redraw_requested = true;
     }
 
@@ -1470,9 +1500,9 @@ impl App {
         }
     }
 
-    /// The VNC framebuffer: texture paint + pointer/wheel handling.
+    /// The VNC framebuffer: tiled texture paint + pointer/wheel handling.
     fn framebuffer_view(&mut self, ui: &mut Ui, fb_w: u32, fb_h: u32) {
-        let Some(tex) = self.texture.clone() else {
+        if !self.tiles_ready() {
             let avail = ui.available_rect_before_wrap();
             ui.scope_builder(
                 UiBuilder::new().max_rect(avail).layout(
@@ -1485,10 +1515,29 @@ impl App {
             );
             ui.ctx().request_repaint();
             return;
+        }
+        // Snapshot of (texture id, fb rect) per tile so the paint
+        // closures below don't borrow `self` while the view is built.
+        let tile_paints: Vec<(egui::TextureId, (u32, u32, u32, u32))> = self
+            .tiles
+            .iter()
+            .filter_map(|t| t.tex.as_ref().map(|tex| (tex.id(), t.rect)))
+            .collect();
+        let tile_dims = self.tile_dims;
+        let paint_tiles = |ui: &mut Ui, dest: Rect| {
+            for (id, rect) in &tile_paints {
+                let sub = view::tile_dest_rect(dest, tile_dims, *rect);
+                ui.painter().image(
+                    *id,
+                    sub,
+                    Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+            }
         };
 
         let avail = ui.available_rect_before_wrap();
-        let tex_size = tex.resolution_vec2();
+        let tex_size = Vec2::new(fb_w as f32, fb_h as f32);
 
         // One-shot scroll container for 1:1; fixed placement for Fit/Stretch.
         let (dest, response) = match self.scale {
@@ -1500,12 +1549,7 @@ impl App {
                         let content =
                             Rect::from_min_size(ui.cursor().min, Vec2::new(tex_size.x, tex_size.y));
                         let resp = ui.allocate_rect(content, Sense::click_and_drag());
-                        ui.painter().image(
-                            tex.id(),
-                            content,
-                            Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                            Color32::WHITE,
-                        );
+                        paint_tiles(ui, content);
                         ui.painter().rect_stroke(
                             content,
                             crate::ui_theme::rounding(2),
@@ -1523,12 +1567,7 @@ impl App {
                 // absolute-rect allocation below cannot misplace or clip the
                 // image, and it tracks the window size on every resize.
                 let resp = ui.allocate_rect(t.dest, Sense::click_and_drag());
-                ui.painter().image(
-                    tex.id(),
-                    t.dest,
-                    Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                    Color32::WHITE,
-                );
+                paint_tiles(ui, t.dest);
                 ui.painter().rect_stroke(
                     t.dest,
                     crate::ui_theme::rounding(2),
@@ -2208,7 +2247,6 @@ impl App {
         // for compatibility but no longer gates runtime behaviour.
         self.clipboard.set_enabled(true);
         self.clipboard.clear();
-        self.tex_frame = None;
         self.conn = ConnState::Connecting;
         self.last_error = None;
         self.net.send(NetCommand::Connect {
