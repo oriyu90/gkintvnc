@@ -1,0 +1,54 @@
+# GlintVNC for Linux — 設定ファイルの例
+#
+# 実際の保存先: ~/.config/glintvnc-linux/config.toml
+#   ($XDG_CONFIG_HOME が設定されていれば $XDG_CONFIG_HOME/glintvnc-linux/config.toml)
+#
+# ⚠ パスワードはこのファイルに絶対に書きません。
+#    パスワードは OS の秘密情報ストア (Linux: Secret Service / keyring) に、
+#    サービス名 "glintvnc-linux"、エントリ名=プロファイル名 で保存されます。
+#    Secret Service が使えない環境ではメモリ上にのみ保持され、終了時に失われます。
+
+# 選択中のプロファイル名
+selected = "office"
+
+# 最後のウィンドウサイズ [幅, 高さ] (任意)
+# window_size = [1024, 768]
+
+[[profiles]]
+name = "office"
+host = "192.168.1.10"
+port = 5900                      # 既定 5900
+scale = "fit"                    # "fit" | "1:1" | "stretch"
+auto_reconnect = true            # 切断時の自動再接続 (最大30秒バックオフ)
+clipboard_sync = true            # (互換用に保持) クリップボードは接続中に常に双方向共有されます
+send_text_as_unicode = true      # Event::Text を Unicode keysym として送る (既定 on)
+
+# キーボードプリセット: us104 / uk105 / jp106 / apple_jp / apple_us
+# 物理キー位置ベースでリモートの X11 keysym へ変換します
+keyboard_preset = "jp106"
+
+# apple_jp プリセットのみ: Command キーの割り当て
+#   "super" = Super_L/Super_R (既定)   "ctrl" = Control_L/Control_R
+command_as = "super"
+
+# キーリマップ (任意)。ペア [物理キー名, 割り当て] の配列です。
+# 物理キー名 = W3C KeyboardEvent.code / winit KeyCode 名、
+# 割り当て = X11 keysym 名 (小文字) または 0x… 数値。
+# 不明な名前は起動時に UI に警告表示され、そのリマップだけが無視されます。
+remaps = [
+  # 例: F13 キーを 音量上げ (XF86AudioRaiseVolume) に
+  # ["F13", "0x1008FF13"],
+  # 例: A キーを 左Ctrl に
+  # ["KeyA", "ctrl_l"],
+]
+
+[[profiles]]
+name = "lab-mac"
+host = "vnc.example.jp"
+port = 5901
+scale = "1:1"
+auto_reconnect = true
+clipboard_sync = true
+send_text_as_unicode = true
+keyboard_preset = "apple_jp"
+command_as = "ctrl"

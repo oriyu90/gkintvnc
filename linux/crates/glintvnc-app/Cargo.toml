@@ -1,0 +1,38 @@
+[package]
+name = "glintvnc-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "GlintVNC for Linux — winit + egui GUI, profiles and keyboard mapping"
+publish = false
+
+[dependencies]
+rfb-protocol = { path = "../rfb-protocol" }
+
+# GUI stack. NOTE: we drive winit + egui + egui_glow ourselves instead of using
+# eframe, because eframe's input pipeline (egui-winit) drops physical keys that
+# have no egui representation (IntlYen / IntlRo / Convert / NonConvert /
+# KanaMode / Lang1-5 / distinct numpad keys). The PLAN keymap contract requires
+# physical-key based mapping (PhysicalKey::Code) with full JIS coverage, which
+# is only possible with direct winit access. Verified against egui-winit
+# 0.26..0.38 source (key_from_key_code returns None for all of these).
+winit = "0.30"
+egui = { version = "0.38", features = ["default_fonts"] }
+egui_glow = "0.38"
+glutin = "0.32"
+glutin-winit = "0.5"
+
+# Clipboard sync (local <-> VNC server). No file pickers are used.
+arboard = "3"
+
+# Password storage: Linux Secret Service (keyring). Service "glintvnc-linux".
+keyring = { version = "3", default-features = false, features = ["sync-secret-service"] }
+
+serde = { version = "1", features = ["derive"] }
+toml = "0.9"
+
+log = "0.4"
+env_logger = "0.11"
+
+[dev-dependencies]
+tempfile = "3"

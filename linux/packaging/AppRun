@@ -1,0 +1,15 @@
+#!/bin/sh
+# AppRun for the GlintVNC AppImage.
+# Launched by the AppImage runtime (or directly from an extracted AppDir).
+# All bundled shared libraries live in usr/lib relative to this script; the
+# binary additionally carries an $ORIGIN/../lib RUNPATH, this LD_LIBRARY_PATH
+# is belt-and-braces for libraries that are dlopen()ed at runtime
+# (libX11, libxkbcommon, libwayland-client, libGL, libEGL, ...).
+set -e
+
+SELF=$(readlink -f "$0")
+HERE=$(dirname "$SELF")
+
+export LD_LIBRARY_PATH="$HERE/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+
+exec "$HERE/usr/bin/glintvnc-app" "$@"

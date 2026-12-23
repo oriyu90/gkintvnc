@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=GlintVNC (Linux)
+GenericName=VNC Viewer
+GenericName[ja]=VNC ビューア
+Comment=Connect to VNC servers over RFB 3.3/3.7/3.8
+Comment[ja]=RFB 3.3/3.7/3.8 で VNC サーバーに接続します
+Exec=glintvnc-app
+Icon=glintvnc
+Terminal=false
+Categories=Network;RemoteAccess;
+Keywords=vnc;remote;desktop;rfb;
+StartupWMClass=glintvnc-app

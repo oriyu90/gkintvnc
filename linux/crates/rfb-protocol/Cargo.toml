@@ -1,0 +1,25 @@
+[package]
+name = "rfb-protocol"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "GlintVNC protocol core: RFB 3.3/3.7/3.8 client, VNC authentication, framebuffer decoders (GUI independent)"
+publish = false
+
+# Dependencies (justification, see README.md):
+# - flate2 (pure-Rust `rust_backend` = miniz_oxide): zlib inflate is required by
+#   the ZRLE and Tight encodings. std has no zlib; the low-level
+#   `flate2::Decompress` streaming API lets us enforce exact compressed-input
+#   accounting (take(limit)-style caps) per rectangle, which the buffered
+#   reader wrappers cannot do. miniz_oxide is safe Rust, keeping this crate
+#   fully inside #![forbid(unsafe_code)].
+# - jpeg-decoder (pure Rust, no default features => zero transitive deps):
+#   Tight JPEG rectangles (encoding sub-encoding 9) cannot be skipped without
+#   desynchronising the stream, so they must be decoded. Legacy TightVNC
+#   servers send them even though we do not advertise the JPEG-quality
+#   pseudo-encoding (DEBUG_REPORT R3). `default-features = false` drops the
+#   optional rayon worker (single-threaded decode is fine for rect-sized
+#   images and keeps the dependency footprint minimal).
+[dependencies]
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
+jpeg-decoder = { version = "0.3", default-features = false }

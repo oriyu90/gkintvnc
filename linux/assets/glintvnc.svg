@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <title>GlintVNC</title>
+  <!-- monitor body -->
+  <rect x="8" y="16" width="112" height="80" rx="8" ry="8" fill="#1e293b"/>
+  <!-- screen -->
+  <rect x="16" y="24" width="96" height="64" rx="4" ry="4" fill="#38bdf8"/>
+  <!-- remote desktop window -->
+  <rect x="28" y="36" width="72" height="44" rx="3" ry="3" fill="#f8fafc"/>
+  <rect x="28" y="36" width="72" height="10" rx="3" ry="3" fill="#0ea5e9"/>
+  <circle cx="34" cy="41" r="2" fill="#f8fafc"/>
+  <circle cx="41" cy="41" r="2" fill="#f8fafc"/>
+  <circle cx="48" cy="41" r="2" fill="#f8fafc"/>
+  <!-- connection lines (glint) -->
+  <line x1="34" y1="56" x2="66" y2="56" stroke="#0ea5e9" stroke-width="4" stroke-linecap="round"/>
+  <line x1="34" y1="66" x2="58" y2="66" stroke="#7dd3fc" stroke-width="4" stroke-linecap="round"/>
+  <!-- stand -->
+  <rect x="56" y="96" width="16" height="8" fill="#1e293b"/>
+  <rect x="40" y="104" width="48" height="8" rx="4" ry="4" fill="#1e293b"/>
+</svg>

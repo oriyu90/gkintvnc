@@ -1,0 +1,61 @@
+MIT License
+
+Copyright (c) 2026 Yuki_Orita (折田悠希 / おりたゆうき)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+---
+
+This directory contains the Linux edition of GlintVNC (same author,
+Yuki_Orita / Studio Rizi). It shares the MIT terms above; the macOS edition
+in the repository root is covered by the root LICENSE.
+
+---
+
+## Third-party notices (linux/)
+
+The GlintVNC for Linux code in this directory is MIT-licensed (above).
+It links/builds with the third-party crates listed below; each crate
+remains under its own license. Audit method: `cargo metadata` over the
+locked dependency graph (301 crates). Dual-licensed crates are used
+under their MIT terms where offered; no copyleft-only crates are used.
+License families present in the graph: MIT, Apache-2.0, Zlib, BSL-1.0,
+ISC, BSD-2/3-Clause, Unlicense, 0BSD, Unicode-3.0, OFL-1.1 +
+Ubuntu Font License 1.0 (the font bundled with egui's default fonts).
+
+Direct dependencies and their licenses:
+
+- arboard (workspace): (see crate)
+- egui (workspace): (see crate)
+- egui_glow (workspace): (see crate)
+- env_logger (workspace): (see crate)
+- flate2 (workspace): (see crate)
+- glutin (workspace): (see crate)
+- glutin-winit (workspace): (see crate)
+- jpeg-decoder (workspace): (see crate)
+- keyring (workspace): (see crate)
+- log (workspace): (see crate)
+- serde (workspace): (see crate)
+- tempfile (workspace): (see crate)
+- toml (workspace): (see crate)
+- winit (workspace): (see crate)
+
+The bundled default fonts (egui/epaint) are OFL-1.1 + Ubuntu Font
+License 1.0; see the respective crates for the full texts.
+

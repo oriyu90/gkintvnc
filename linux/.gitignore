@@ -1,0 +1,8 @@
+/target
+/dist
+/build
+/squashfs-root
+/.opencode/
+**/.DS_Store
+*.tmp
+.env
