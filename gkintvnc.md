@@ -54,3 +54,8 @@
   ループなしで待てるようにした）。Release 資産は修正版へ差し替え済み
   （.deb SHA-256 `06361aaa…ad0108` / 3,655,456 bytes、AppImage `698bafcc…ebdd`）、
   紹介サイトの SHA・fileSize も追随（studio-rizi `c19841c`）。
+- 追補（2026-12-23）: 接続中の20秒超ラグの修正 `901ce4d`（ネットスレッドが
+  PingPong ロックを保持したままポーリングし、UI の `try_lock` が50秒間0回成功する
+  飢餓状態だった。デコードをロック外スクラッチへ移し、変更行コピーのみ短時間ロック）。
+  Release 資産は修正版へ差し替え済み（.deb SHA-256 `bb5917fe…e8cc` / 3,655,984 bytes、
+  AppImage `b51b23c6…5d49`）、紹介サイトも追随（studio-rizi `504e395`）。
