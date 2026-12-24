@@ -36,16 +36,23 @@ fn server_cut_text_reaches_client() {
         write_all(s, &[3, 0, 0, 0]);
         write_all(s, &u32b(text.len() as u32));
         write_all(s, text);
-        // Latin-1 byte 0xE9 -> 'é'.
+        // Latin-1 byte 0xE9 (invalid UTF-8 alone) -> 'é' via fallback.
         write_all(s, &[3, 0, 0, 0]);
         write_all(s, &u32b(2));
         write_all(s, &[0x61, 0xE9]);
+        // UTF-8 Japanese (what macOS/x11vnc actually send) -> exact text.
+        let jp = "こんにちは世界";
+        write_all(s, &[3, 0, 0, 0]);
+        write_all(s, &u32b(jp.len() as u32));
+        write_all(s, jp.as_bytes());
     });
     let mut session = Session::connect(&test_cfg(port)).unwrap();
     let ev = poll_until(&mut session, |e| matches!(e, Event::ClipboardText(_)), 3000).unwrap();
     assert_eq!(ev, Event::ClipboardText("hello w".to_string()));
     let ev = poll_until(&mut session, |e| matches!(e, Event::ClipboardText(_)), 3000).unwrap();
     assert_eq!(ev, Event::ClipboardText("a\u{e9}".to_string()));
+    let ev = poll_until(&mut session, |e| matches!(e, Event::ClipboardText(_)), 3000).unwrap();
+    assert_eq!(ev, Event::ClipboardText("こんにちは世界".to_string()));
 }
 
 #[test]
@@ -248,20 +255,30 @@ fn release_all_inputs_sends_keyups_and_button_release() {
 }
 
 #[test]
-fn send_clipboard_truncates_latin1_and_caps() {
+fn send_clipboard_sends_utf8() {
     let (listener, port) = bind();
     serve_once(listener, |s| {
         handshake_none(s, 8, 8, 8, "clip");
         let bytes = drain_received(s);
-        // "aé€" -> latin1: 'a', 0xE9, '?' (€ > 0xFF).
-        let needle = [6u8, 0, 0, 0, 0, 0, 0, 3, b'a', 0xE9, b'?'];
+        // "aé€" as UTF-8: 'a', C3 A9, E2 82 AC (6 bytes). Old Latin-1 made '?'.
+        let needle = [6u8, 0, 0, 0, 0, 0, 0, 6, b'a', 0xC3, 0xA9, 0xE2, 0x82, 0xAC];
         assert!(
             bytes.windows(needle.len()).any(|w| w == needle),
+            "clipboard bytes: {bytes:02x?}"
+        );
+        // Japanese text goes out as intact UTF-8, never '?'.
+        let jp = "日本語テスト";
+        let mut needle = vec![6u8, 0, 0, 0];
+        needle.extend_from_slice(&(jp.len() as u32).to_be_bytes());
+        needle.extend_from_slice(jp.as_bytes());
+        assert!(
+            bytes.windows(needle.len()).any(|w| w == needle.as_slice()),
             "clipboard bytes: {bytes:02x?}"
         );
     });
     let mut session = Session::connect(&test_cfg(port)).unwrap();
     session.send_clipboard("a\u{e9}\u{20ac}");
+    session.send_clipboard("日本語テスト");
     std::thread::sleep(Duration::from_millis(150));
 }
 

@@ -915,6 +915,15 @@ impl App {
                         name,
                     };
                     self.last_error = None;
+                    // (Re)connected — including automatic reconnects that
+                    // never pass through `connect_selected`/`clear()`:
+                    // forget what the server was known to have so the
+                    // next poll re-sends the current OS clipboard. A
+                    // send that was lost while the old connection was
+                    // dying (known had already advanced) otherwise never
+                    // reached the new session. Duplicate ClientCutText
+                    // when the server already holds the text is harmless.
+                    self.clipboard.clear();
                 }
                 NetEvent::DesktopResized { width, height } => {
                     // Remote resize: update the connected view immediately.

@@ -120,7 +120,8 @@ pub enum Event {
         rgba: Vec<u8>,
     },
     Bell,
-    /// ServerCutText (ISO 8859-1 mapped to Unicode).
+    /// ServerCutText payload (UTF-8 when valid, else ISO 8859-1
+    /// mapped 1:1 to Unicode — see `decode_cut_text` rationale).
     ClipboardText(String),
     /// The connection was lost; the wrapper will start reconnecting.
     Disconnected {

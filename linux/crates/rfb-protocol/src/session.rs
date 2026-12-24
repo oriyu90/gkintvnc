@@ -501,8 +501,7 @@ impl Session {
                         .read_into(&mut bytes, self.idle_timeout, &mut self.budget)?;
                     self.msg = MsgState::Idle;
                     self.budget = Budget::new(HEADER_BUDGET);
-                    // ServerCutText is ISO 8859-1; map bytes 1:1 to Unicode.
-                    let text: String = bytes.iter().map(|&b| char::from(b)).collect();
+                    let text = decode_cut_text(&bytes);
                     return Ok(Some(Event::ClipboardText(text)));
                 }
             }
@@ -582,14 +581,13 @@ impl Session {
         }
     }
 
-    /// Send the clipboard to the server (ClientCutText, ISO 8859-1;
-    /// characters above U+00FF become '?'). Silently capped at 8 MiB.
+    /// Send the clipboard to the server (ClientCutText). The payload is
+    /// UTF-8: modern servers (macOS Screen Sharing, x11vnc-class) treat
+    /// clipboard bytes as UTF-8, and sending Latin-1 destroyed every
+    /// character above U+00FF (Japanese text became '?'). Silently
+    /// capped at MAX_CLIPBOARD bytes on a char boundary.
     pub fn send_clipboard(&mut self, text: &str) {
-        let bytes: Vec<u8> = text
-            .chars()
-            .take(MAX_CLIPBOARD as usize)
-            .map(|c| if (c as u32) <= 0xFF { c as u8 } else { b'?' })
-            .collect();
+        let bytes = encode_cut_text(text);
         let mut msg = Vec::with_capacity(8 + bytes.len());
         msg.push(6); // ClientCutText
         msg.extend_from_slice(&[0, 0, 0]);
@@ -648,6 +646,29 @@ fn update_request_message(incremental: bool, x: u16, y: u16, w: u16, h: u16) -> 
     msg[6..8].copy_from_slice(&w.to_be_bytes());
     msg[8..10].copy_from_slice(&h.to_be_bytes());
     msg
+}
+
+/// Decode a ServerCutText payload. The RFB spec says ISO 8859-1, but
+/// every modern server (macOS Screen Sharing, x11vnc) actually sends
+/// UTF-8 — mapping UTF-8 bytes 1:1 through Latin-1 mojibakes all
+/// non-ASCII text. Prefer UTF-8 when the payload is valid UTF-8;
+/// fall back to 1:1 Latin-1 mapping for genuine Latin-1 servers
+/// (e.g. a lone 0xE9 byte is invalid UTF-8 and becomes 'é').
+fn decode_cut_text(bytes: &[u8]) -> String {
+    match std::str::from_utf8(bytes) {
+        Ok(s) => s.to_string(),
+        Err(_) => bytes.iter().map(|&b| char::from(b)).collect(),
+    }
+}
+
+/// Encode text for ClientCutText: UTF-8 bytes, capped at
+/// MAX_CLIPBOARD bytes (never splitting a multi-byte char).
+fn encode_cut_text(text: &str) -> Vec<u8> {
+    let mut end = text.len().min(MAX_CLIPBOARD as usize);
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text.as_bytes()[..end].to_vec()
 }
 
 fn read_reason(conn: &mut Conn, wait: Duration, budget: &mut Budget) -> Result<String, Error> {
