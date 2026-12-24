@@ -45,6 +45,14 @@ impl DisplayScale {
     }
 }
 
+fn default_wheel_multiplier() -> u32 {
+    1
+}
+
+fn is_default_wheel_multiplier(v: &u32) -> bool {
+    *v == default_wheel_multiplier()
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Profile {
@@ -55,6 +63,15 @@ pub struct Profile {
     pub auto_reconnect: bool,
     pub clipboard_sync: bool,
     pub send_text_as_unicode: bool,
+    /// Wheel presses per notch (1 = one VNC wheel event per notch;
+    /// raise it when the remote scrolls too little per notch, e.g.
+    /// macOS). 1..=10; omitted (==1) is skipped when serializing, and
+    /// configs written before this field existed load as 1.
+    #[serde(
+        default = "default_wheel_multiplier",
+        skip_serializing_if = "is_default_wheel_multiplier"
+    )]
+    pub wheel_multiplier: u32,
     /// Keyboard preset: us104 / uk105 / jp106 / apple_jp / apple_us
     pub keyboard_preset: String,
     /// apple_jp only: "super" | "ctrl"
@@ -74,6 +91,7 @@ impl Profile {
             auto_reconnect: true,
             clipboard_sync: true,
             send_text_as_unicode: true,
+            wheel_multiplier: default_wheel_multiplier(),
             keyboard_preset: Preset::default().name().to_string(),
             command_as: CommandAs::default().as_str().to_string(),
             remaps: Vec::new(),
@@ -86,6 +104,12 @@ impl Profile {
 
     pub fn command_as(&self) -> CommandAs {
         CommandAs::parse(&self.command_as).unwrap_or_default()
+    }
+
+    /// Effective wheel multiplier, clamped to the supported range
+    /// (stale/hand-edited configs stay safe).
+    pub fn wheel_mult(&self) -> u32 {
+        self.wheel_multiplier.clamp(1, 10)
     }
 
     pub fn keymap_config(&self) -> KeymapConfig {
@@ -104,6 +128,9 @@ impl Profile {
         }
         if self.host.trim().is_empty() {
             return Err("ホスト名が空です".into());
+        }
+        if !(1..=10).contains(&self.wheel_multiplier) {
+            return Err("ホイール倍率は1〜10で指定してください".into());
         }
         Ok(())
     }
@@ -279,6 +306,34 @@ mod tests {
         assert_eq!(p2.remaps.len(), 2);
         assert_eq!(cfg2.selected.as_deref(), Some("office"));
         assert_eq!(cfg2.window_size, Some([1366, 854]));
+    }
+
+    #[test]
+    fn wheel_multiplier_defaults_and_roundtrips() {
+        // Old configs without the field load as x1.
+        let p: Profile = toml::from_str("name=\"x\"\nhost=\"h\"\nport=5900\n").unwrap();
+        assert_eq!(p.wheel_multiplier, 1);
+        assert_eq!(p.wheel_mult(), 1);
+        assert!(p.is_valid().is_ok());
+        // Default (x1) is omitted from serialized TOML.
+        let text = toml::to_string_pretty(&p).unwrap();
+        assert!(!text.contains("wheel_multiplier"), "got:\n{text}");
+        // Non-default round-trips and clamps at use.
+        let mut p = Profile::new("x");
+        p.host = "h".into();
+        p.wheel_multiplier = 5;
+        let text = toml::to_string_pretty(&p).unwrap();
+        assert!(text.contains("wheel_multiplier = 5"), "got:\n{text}");
+        let p2: Profile = toml::from_str(&text).unwrap();
+        assert_eq!(p2.wheel_mult(), 5);
+        let mut bad = Profile::new("x");
+        bad.host = "h".into();
+        bad.wheel_multiplier = 99;
+        assert_eq!(bad.wheel_mult(), 10, "clamped for use");
+        assert!(bad.is_valid().is_err(), "out-of-range rejected at save");
+        bad.wheel_multiplier = 0;
+        assert_eq!(bad.wheel_mult(), 1);
+        assert!(bad.is_valid().is_err());
     }
 
     /// PLAN: 「パスワードを TOML/ログ/引数に書かないこと (テストで確認)」

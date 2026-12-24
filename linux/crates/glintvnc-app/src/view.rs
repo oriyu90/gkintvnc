@@ -54,38 +54,68 @@ impl ViewTransform {
 }
 
 /// Wheel delta accumulation → VNC pointer buttons 4 (up) / 5 (down) and 6/7
-/// (left/right). Each notch is one press+release pair.
+/// (left/right). Each notch is one press+release pair, repeated
+/// `multiplier` times (per-profile scroll amount: macOS treats a single
+/// wheel press as a very small scroll, so ×1 often feels like "barely
+/// scrolls"; ×3–×5 is the usual fix).
 ///
 /// Sub-notch remainders are carried across `feed` calls: trackpads and
 /// high-resolution wheels deliver many small deltas, and discarding the
 /// remainder of each event made scrolling appear dead on such devices.
-#[derive(Default)]
 pub struct WheelState {
     pub pending: Vec<u8>,
+    /// Wheel presses emitted per notch (≥1; from the profile).
+    pub multiplier: u32,
     acc_x: f32,
     acc_y: f32,
 }
 
+impl Default for WheelState {
+    fn default() -> WheelState {
+        WheelState {
+            pending: Vec::new(),
+            multiplier: 1,
+            acc_x: 0.0,
+            acc_y: 0.0,
+        }
+    }
+}
+
+/// Hard cap on queued wheel presses: a fling gesture must not flood the
+/// net channel with thousands of stalenotches (display lag). Excess
+/// notches are dropped (accumulator still consumed).
+const MAX_PENDING_WHEEL: usize = 100;
+
 impl WheelState {
+    fn push_n(&mut self, button: u8, n: u32) {
+        for _ in 0..n {
+            if self.pending.len() >= MAX_PENDING_WHEEL {
+                return;
+            }
+            self.pending.push(button);
+        }
+    }
+
     /// egui raw_scroll_delta: positive y = wheel up. One "notch" ≈ 50px.
     pub fn feed(&mut self, dx: f32, dy: f32) {
         const NOTCH: f32 = 50.0;
+        let mult = self.multiplier.max(1);
         self.acc_y += dy;
         self.acc_x += dx;
         while self.acc_y >= NOTCH {
-            self.pending.push(4); // up
+            self.push_n(4, mult); // up
             self.acc_y -= NOTCH;
         }
         while self.acc_y <= -NOTCH {
-            self.pending.push(5); // down
+            self.push_n(5, mult); // down
             self.acc_y += NOTCH;
         }
         while self.acc_x >= NOTCH {
-            self.pending.push(7); // right
+            self.push_n(7, mult); // right
             self.acc_x -= NOTCH;
         }
         while self.acc_x <= -NOTCH {
-            self.pending.push(6); // left
+            self.push_n(6, mult); // left
             self.acc_x += NOTCH;
         }
     }
@@ -260,6 +290,29 @@ mod tests {
         assert!(w.pending.is_empty());
         w.feed(0.0, 49.0);
         assert!(w.pending.is_empty(), "clear() must reset the remainder too");
+    }
+
+    #[test]
+    fn wheel_multiplier_repeats_per_notch() {
+        let mut w = WheelState::default();
+        assert_eq!(w.multiplier, 1, "default is one press per notch");
+        w.multiplier = 3;
+        w.feed(0.0, -50.0); // one notch down → 3 presses
+        assert_eq!(w.pending, vec![5, 5, 5]);
+        w.pending.clear();
+        w.feed(25.0, 40.0); // sub-notch on both axes: nothing yet
+        assert!(w.pending.is_empty());
+        w.feed(25.0, 10.0); // crosses one notch each axis
+        assert_eq!(w.pending, vec![4, 4, 4, 7, 7, 7]);
+        // A huge fling is capped, not queued unboundedly.
+        w.pending.clear();
+        w.feed(0.0, -50_000.0);
+        assert_eq!(w.pending.len(), MAX_PENDING_WHEEL);
+        // Zero multiplier (stale config) behaves as 1.
+        w.clear();
+        w.multiplier = 0;
+        w.feed(0.0, -50.0);
+        assert_eq!(w.pending, vec![5]);
     }
 
     #[test]

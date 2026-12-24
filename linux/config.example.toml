@@ -22,6 +22,7 @@ scale = "fit"                    # "fit" | "1:1" | "stretch"
 auto_reconnect = true            # 切断時の自動再接続 (最大30秒バックオフ)
 clipboard_sync = true            # (互換用に保持) クリップボードは接続中に常に双方向共有されます
 send_text_as_unicode = true      # Event::Text を Unicode keysym として送る (既定 on)
+wheel_multiplier = 3             # ホイール1ノッチあたりの送信回数 (1〜10、既定 1)。スクロールが小さく感じる場合は増やす (macOS では 3〜5 が目安)
 
 # キーボードプリセット: us104 / uk105 / jp106 / apple_jp / apple_us
 # 物理キー位置ベースでリモートの X11 keysym へ変換します

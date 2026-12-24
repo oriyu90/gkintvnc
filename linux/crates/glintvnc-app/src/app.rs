@@ -1789,6 +1789,33 @@ impl App {
                             }
                         });
                         ui.end_row();
+                        ui.label("ホイール倍率");
+                        ui.vertical(|ui| {
+                            ui.horizontal(|ui| {
+                                for m in [1u32, 2, 3, 5, 10] {
+                                    if ui
+                                        .selectable_label(
+                                            ed.draft.wheel_multiplier == m,
+                                            format!("×{m}"),
+                                        )
+                                        .on_hover_text(format!(
+                                            "1ノッチでホイールイベントを{m}回送信します"
+                                        ))
+                                        .clicked()
+                                    {
+                                        ed.draft.wheel_multiplier = m;
+                                    }
+                                }
+                            });
+                            ui.label(
+                                RichText::new(
+                                    "スクロールが小さく感じる場合は増やしてください (macOS では ×3〜×5 が目安)",
+                                )
+                                .weak()
+                                .small(),
+                            );
+                        });
+                        ui.end_row();
                         ui.label("キーボード");
                         // One-tap preset buttons (no typing of preset names).
                         let current_preset = crate::keymap::Preset::from_name(&ed.draft.keyboard_preset)
@@ -2257,6 +2284,7 @@ impl App {
         self.keymap = Some(km);
         self.active_profile = Some(profile.name.clone());
         self.scale = profile.scale;
+        self.wheel.multiplier = profile.wheel_mult();
         // Clipboard is always shared while connected (no per-profile
         // opt-out); `profile.clipboard_sync` is retained in the config file
         // for compatibility but no longer gates runtime behaviour.
