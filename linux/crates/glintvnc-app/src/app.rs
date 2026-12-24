@@ -54,64 +54,76 @@ fn centered_lines(ui: &mut Ui, lines: &[(String, egui::FontId, Color32)]) {
 /// Wayland selection on every vsync frame.
 const CLIPBOARD_POLL_INTERVAL: Duration = Duration::from_millis(200);
 
-/// Clipboard synchronization with loop prevention.
+/// Clipboard synchronization with loop prevention, multi-connection
+/// aware.
 ///
 /// The clipboard is **always shared** while connected (there is no
 /// per-profile opt-out): local copies are forwarded to the server by the
 /// periodic poll in `App::poll_system_clipboard`, and server copies are
-/// applied to the local clipboard (`NetEvent::ClipboardText`). The
-/// `last_sent`/`last_received` dedup below prevents echo loops between the
-/// two directions.
+/// applied to the local clipboard (`NetEvent::ClipboardText`).
+///
+/// Multiple windows are separate *processes*, each with its own
+/// `ClipboardSync`, sharing only the OS clipboard. Convergence rule
+/// ("latest event wins, everywhere"): every process propagates the OS
+/// clipboard to its server whenever it differs from what that server is
+/// already known to have (`known`), and server arrivals are *always*
+/// applied to the OS clipboard — even when the text equals `known`,
+/// because another window may have changed the OS clipboard in between
+/// (suppressing the re-apply was the old multi-connection divergence
+/// bug: a text copied twice on different servers, or re-copied after an
+/// intervening change, never reached the other servers). Loop
+/// prevention needs only the single `known` value: we never send a
+/// text to a server that already has it.
 pub struct ClipboardSync {
     pub enabled: bool,
-    /// Last text we pushed to the server.
-    last_sent: Option<String>,
-    /// Last text received from the server.
-    last_received: Option<String>,
+    /// Last text this connection's server is known to already have:
+    /// either pushed by us (`on_local`) or received from it
+    /// (`on_server`). Reset on (re)connect (`clear`) so a fresh
+    /// connection immediately syncs the current OS clipboard.
+    known: Option<String>,
 }
 
 impl ClipboardSync {
     pub fn new(enabled: bool) -> ClipboardSync {
         ClipboardSync {
             enabled,
-            last_sent: None,
-            last_received: None,
+            known: None,
         }
     }
 
     pub fn clear(&mut self) {
-        self.last_sent = None;
-        self.last_received = None;
+        self.known = None;
     }
 
     pub fn set_enabled(&mut self, enabled: bool) {
         self.enabled = enabled;
     }
 
-    /// Local copy → server. Returns Some(text) when it should be sent.
+    /// Local copy → server. Returns Some(text) when it should be sent
+    /// (i.e. the server does not already have exactly this text).
     pub fn on_local(&mut self, text: &str) -> Option<String> {
         if !self.enabled || text.is_empty() {
             return None;
         }
-        // Loop prevention: skip what we just sent / just received.
-        if self.last_sent.as_deref() == Some(text) || self.last_received.as_deref() == Some(text) {
+        if self.known.as_deref() == Some(text) {
             return None;
         }
-        self.last_sent = Some(text.to_string());
+        self.known = Some(text.to_string());
         log::info!("clipboard → server (len={})", text.len());
         Some(text.to_string())
     }
 
-    /// Server copy → local clipboard. Returns Some(text) when it should be
-    /// placed on the system clipboard.
+    /// Server copy → local clipboard. Always returns Some(text) (the
+    /// caller places it on the system clipboard): the arrival is the
+    /// latest clipboard event and must win over whatever the OS
+    /// clipboard currently holds, even if the text matches `known`.
+    /// Applying identical text is harmless (and loop-free: the poll
+    /// will see `known == text` and not send it back).
     pub fn on_server(&mut self, text: &str) -> Option<String> {
         if !self.enabled || text.is_empty() {
             return None;
         }
-        if self.last_received.as_deref() == Some(text) || self.last_sent.as_deref() == Some(text) {
-            return None;
-        }
-        self.last_received = Some(text.to_string());
+        self.known = Some(text.to_string());
         log::info!("clipboard ← server (len={})", text.len());
         Some(text.to_string())
     }
@@ -773,9 +785,12 @@ impl App {
 
     /// Always-on local→server clipboard sync: poll the system clipboard
     /// (throttled) and forward new text to the server. Loop prevention lives
-    /// in `ClipboardSync::on_local` (text we just sent, or just received from
-    /// the server, is not echoed back). Called once per frame; the actual
-    /// clipboard read happens at most every `CLIPBOARD_POLL_INTERVAL`.
+    /// in `ClipboardSync::on_local` (text this server is already known to
+    /// have — sent by us or received from it — is not echoed back).
+    /// Every connected window (separate process) polls independently, so
+    /// the latest OS clipboard reaches every destination. Called once per
+    /// frame; the actual clipboard read happens at most every
+    /// `CLIPBOARD_POLL_INTERVAL`.
     pub fn poll_system_clipboard(&mut self) {
         if !matches!(self.conn, ConnState::Connected { .. }) {
             self.last_clip_poll = None;
@@ -2453,25 +2468,100 @@ mod clipboard_tests {
     }
 
     #[test]
-    fn server_text_is_applied_once_and_not_echoed_back() {
+    fn server_text_is_applied_and_not_echoed_back() {
         let mut c = ClipboardSync::new(true);
         assert_eq!(c.on_server("from server"), Some("from server".to_string()));
+        // A repeat arrival is applied again (latest event wins — another
+        // window may have changed the OS clipboard in between, and
+        // re-applying the same text is harmless).
         assert_eq!(
             c.on_server("from server"),
-            None,
-            "duplicate server copy suppressed"
+            Some("from server".to_string()),
+            "server arrival always applies"
         );
         // The poll reads back exactly what we just placed locally: the
-        // last_received dedup must stop it bouncing back to the server.
+        // known-value dedup must stop it bouncing back to the server.
         assert_eq!(c.on_local("from server"), None);
     }
 
     #[test]
-    fn sent_text_is_not_reapplied_from_server_echo() {
+    fn sent_text_echo_is_applied_but_not_resent() {
         let mut c = ClipboardSync::new(true);
         assert_eq!(c.on_local("local"), Some("local".to_string()));
-        // Server echoes our own text back: do not re-apply (loop prevention).
-        assert_eq!(c.on_server("local"), None);
+        // Server echoes our own text back: applying it is a no-op in
+        // content, and the poll must not send it again (loop prevention).
+        assert_eq!(c.on_server("local"), Some("local".to_string()));
+        assert_eq!(c.on_local("local"), None);
+    }
+
+    /// Multi-window convergence: two processes (A→server1, B→server2)
+    /// sharing one OS clipboard. Simulated with two `ClipboardSync`
+    /// instances plus a shared "OS clipboard" and per-server clipboards.
+    /// The regression case is step 3: a text re-copied on server2 after
+    /// an intervening local change must still reach server1 (the old
+    /// last_received dedup suppressed it on A forever).
+    #[test]
+    fn clipboard_converges_across_two_connections() {
+        let mut a = ClipboardSync::new(true);
+        let mut b = ClipboardSync::new(true);
+        let mut os = String::new();
+        let (mut s1, mut s2) = ("one".to_string(), String::new()); // s1 already holds the server-side copy
+
+        // One poll cycle of a process: OS clipboard → its server.
+        fn poll(sync: &mut ClipboardSync, os: &str, server: &mut String) {
+            if let Some(t) = sync.on_local(os) {
+                *server = t;
+            }
+        }
+        // A server-side copy arriving at a process: → OS clipboard.
+        fn receive(sync: &mut ClipboardSync, os: &mut String, text: &str) {
+            if let Some(t) = sync.on_server(text) {
+                *os = t;
+            }
+        }
+        fn poll_both(
+            a: &mut ClipboardSync,
+            b: &mut ClipboardSync,
+            os: &str,
+            s1: &mut String,
+            s2: &mut String,
+        ) {
+            poll(a, os, s1);
+            poll(b, os, s2);
+        }
+
+        // 1. Copy "one" on server1 → OS clipboard → server2.
+        receive(&mut a, &mut os, "one");
+        poll_both(&mut a, &mut b, &os, &mut s1, &mut s2);
+        assert_eq!(
+            (os.as_str(), s1.as_str(), s2.as_str()),
+            ("one", "one", "one")
+        );
+
+        // 2. Copy "two" locally on this machine → both servers.
+        os = "two".to_string();
+        poll_both(&mut a, &mut b, &os, &mut s1, &mut s2);
+        assert_eq!(
+            (os.as_str(), s1.as_str(), s2.as_str()),
+            ("two", "two", "two")
+        );
+
+        // 3. Copy "one" (again) on server2 → OS clipboard → server1.
+        //    (Old dedup: A's last_received was still "one" → suppressed.)
+        s2 = "one".to_string();
+        receive(&mut b, &mut os, "one");
+        poll_both(&mut a, &mut b, &os, &mut s1, &mut s2);
+        assert_eq!(
+            (os.as_str(), s1.as_str(), s2.as_str()),
+            ("one", "one", "one")
+        );
+
+        // 4. No further events: polling is stable (no echo loops).
+        poll_both(&mut a, &mut b, &os, &mut s1, &mut s2);
+        assert_eq!(
+            (os.as_str(), s1.as_str(), s2.as_str()),
+            ("one", "one", "one")
+        );
     }
 
     #[test]
