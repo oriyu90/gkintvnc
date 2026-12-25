@@ -65,7 +65,7 @@ pub struct Profile {
     pub send_text_as_unicode: bool,
     /// Wheel presses per notch (1 = one VNC wheel event per notch;
     /// raise it when the remote scrolls too little per notch, e.g.
-    /// macOS). 1..=10; omitted (==1) is skipped when serializing, and
+    /// macOS). 1..=50; omitted (==1) is skipped when serializing, and
     /// configs written before this field existed load as 1.
     #[serde(
         default = "default_wheel_multiplier",
@@ -109,7 +109,7 @@ impl Profile {
     /// Effective wheel multiplier, clamped to the supported range
     /// (stale/hand-edited configs stay safe).
     pub fn wheel_mult(&self) -> u32 {
-        self.wheel_multiplier.clamp(1, 10)
+        self.wheel_multiplier.clamp(1, 50)
     }
 
     pub fn keymap_config(&self) -> KeymapConfig {
@@ -129,8 +129,8 @@ impl Profile {
         if self.host.trim().is_empty() {
             return Err("ホスト名が空です".into());
         }
-        if !(1..=10).contains(&self.wheel_multiplier) {
-            return Err("ホイール倍率は1〜10で指定してください".into());
+        if !(1..=50).contains(&self.wheel_multiplier) {
+            return Err("ホイール倍率は1〜50で指定してください".into());
         }
         Ok(())
     }
@@ -329,7 +329,15 @@ mod tests {
         let mut bad = Profile::new("x");
         bad.host = "h".into();
         bad.wheel_multiplier = 99;
-        assert_eq!(bad.wheel_mult(), 10, "clamped for use");
+        assert_eq!(bad.wheel_mult(), 50, "clamped for use");
+        bad.wheel_multiplier = 20;
+        assert_eq!(
+            bad.wheel_mult(),
+            20,
+            "values above the old 10x cap are kept"
+        );
+        assert!(bad.is_valid().is_ok(), "20 is within the 1..=50 range");
+        bad.wheel_multiplier = 99;
         assert!(bad.is_valid().is_err(), "out-of-range rejected at save");
         bad.wheel_multiplier = 0;
         assert_eq!(bad.wheel_mult(), 1);

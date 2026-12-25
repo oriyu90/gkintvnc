@@ -109,34 +109,39 @@ const fn es(code: KeyCode, base: u32, shifted: u32) -> Entry {
 
 /// Keys shared by all presets (navigation, function keys, modifiers, numpad…).
 pub const COMMON: &[Entry] = &[
-    // Letters: keysym == unicode code point (lowercase; the remote X server
-    // applies Shift/CapsLock to produce uppercase).
-    e(KeyCode::KeyA, 0x61),
-    e(KeyCode::KeyB, 0x62),
-    e(KeyCode::KeyC, 0x63),
-    e(KeyCode::KeyD, 0x64),
-    e(KeyCode::KeyE, 0x65),
-    e(KeyCode::KeyF, 0x66),
-    e(KeyCode::KeyG, 0x67),
-    e(KeyCode::KeyH, 0x68),
-    e(KeyCode::KeyI, 0x69),
-    e(KeyCode::KeyJ, 0x6a),
-    e(KeyCode::KeyK, 0x6b),
-    e(KeyCode::KeyL, 0x6c),
-    e(KeyCode::KeyM, 0x6d),
-    e(KeyCode::KeyN, 0x6e),
-    e(KeyCode::KeyO, 0x6f),
-    e(KeyCode::KeyP, 0x70),
-    e(KeyCode::KeyQ, 0x71),
-    e(KeyCode::KeyR, 0x72),
-    e(KeyCode::KeyS, 0x73),
-    e(KeyCode::KeyT, 0x74),
-    e(KeyCode::KeyU, 0x75),
-    e(KeyCode::KeyV, 0x76),
-    e(KeyCode::KeyW, 0x77),
-    e(KeyCode::KeyX, 0x78),
-    e(KeyCode::KeyY, 0x79),
-    e(KeyCode::KeyZ, 0x7a),
+    // Letters: base keysym is lowercase, the Shift level is the uppercase
+    // keysym. The uppercase must be sent explicitly: some servers
+    // (x11vnc -xkb, macOS Screen Sharing) derive the produced character
+    // from the keysym alone and do NOT apply the separately-sent Shift
+    // keysym to a lowercase letter keysym — Shift+A used to arrive as
+    // 'a'. X11 servers accept the uppercase keysym equally well (it maps
+    // to the same keycode at level 2).
+    es(KeyCode::KeyA, 0x61, 0x41),
+    es(KeyCode::KeyB, 0x62, 0x42),
+    es(KeyCode::KeyC, 0x63, 0x43),
+    es(KeyCode::KeyD, 0x64, 0x44),
+    es(KeyCode::KeyE, 0x65, 0x45),
+    es(KeyCode::KeyF, 0x66, 0x46),
+    es(KeyCode::KeyG, 0x67, 0x47),
+    es(KeyCode::KeyH, 0x68, 0x48),
+    es(KeyCode::KeyI, 0x69, 0x49),
+    es(KeyCode::KeyJ, 0x6a, 0x4a),
+    es(KeyCode::KeyK, 0x6b, 0x4b),
+    es(KeyCode::KeyL, 0x6c, 0x4c),
+    es(KeyCode::KeyM, 0x6d, 0x4d),
+    es(KeyCode::KeyN, 0x6e, 0x4e),
+    es(KeyCode::KeyO, 0x6f, 0x4f),
+    es(KeyCode::KeyP, 0x70, 0x50),
+    es(KeyCode::KeyQ, 0x71, 0x51),
+    es(KeyCode::KeyR, 0x72, 0x52),
+    es(KeyCode::KeyS, 0x73, 0x53),
+    es(KeyCode::KeyT, 0x74, 0x54),
+    es(KeyCode::KeyU, 0x75, 0x55),
+    es(KeyCode::KeyV, 0x76, 0x56),
+    es(KeyCode::KeyW, 0x77, 0x57),
+    es(KeyCode::KeyX, 0x78, 0x58),
+    es(KeyCode::KeyY, 0x79, 0x59),
+    es(KeyCode::KeyZ, 0x7a, 0x5a),
     e(KeyCode::Escape, ks::ESCAPE),
     e(KeyCode::Tab, ks::TAB),
     e(KeyCode::Backspace, ks::BACKSPACE),

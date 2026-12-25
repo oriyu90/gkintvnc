@@ -455,6 +455,8 @@ impl ApplicationHandler for GuiHandler {
                 if !focused {
                     // PLAN: フォーカス喪失時にキー・マウス解放
                     app.on_focus_lost();
+                } else {
+                    app.on_focus_gained();
                 }
             }
             WindowEvent::KeyboardInput { event, .. } => {

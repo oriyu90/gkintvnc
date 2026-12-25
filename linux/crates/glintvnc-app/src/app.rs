@@ -50,9 +50,10 @@ fn centered_lines(ui: &mut Ui, lines: &[(String, egui::FontId, Color32)]) {
 }
 
 /// How often the system clipboard is polled for local→server sync while
-/// connected. 200 ms keeps latency imperceptible without querying the X11/
-/// Wayland selection on every vsync frame.
-const CLIPBOARD_POLL_INTERVAL: Duration = Duration::from_millis(200);
+/// connected. 100 ms keeps copy→remote latency imperceptible without
+/// querying the X11/Wayland selection on every vsync frame; focus regain
+/// and Ctrl+C/V poll immediately (see `on_focus_gained`).
+const CLIPBOARD_POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 /// Clipboard synchronization with loop prevention, multi-connection
 /// aware.
@@ -130,30 +131,118 @@ impl ClipboardSync {
 }
 
 /// System clipboard wrapper (arboard), created lazily.
+///
+/// Two backends are kept because a single arboard instance picks its
+/// backend once at creation (Wayland data-control when `WAYLAND_DISPLAY`
+/// is set, X11 otherwise) and a backend that cannot read the *current*
+/// selection owner then fails forever, silently: e.g. on a Wayland
+/// session the Wayland backend may be unable to read selections owned
+/// in ways the compositor restricts, while the X11 (XWayland) backend
+/// can — and vice versa on X11-only sessions. Reads try the backend
+/// that last succeeded first, then the other; writes go to the last
+/// successful backend (falling back to the primary). Empty/error reads
+/// also recreate a stale instance once before giving up.
 pub struct SystemClipboard {
-    inner: Option<arboard::Clipboard>,
+    /// Backend as created by arboard with the ambient environment.
+    primary: Option<arboard::Clipboard>,
+    /// X11 backend created with `WAYLAND_DISPLAY` temporarily removed
+    /// (arboard would otherwise pick the Wayland backend). Lets the
+    /// XWayland selection act as a fallback on Wayland sessions.
+    x11: Option<arboard::Clipboard>,
+    /// Which backend last read/wrote successfully (`true` = x11).
+    prefer_x11: bool,
+    /// Consecutive polls where every backend failed/empty. Instances are
+    /// recreated after a streak (a compositor restart can stale them),
+    /// but not on every empty poll.
+    fail_streak: u32,
 }
 
 impl SystemClipboard {
     pub fn new() -> SystemClipboard {
-        SystemClipboard { inner: None }
+        SystemClipboard {
+            primary: None,
+            x11: None,
+            prefer_x11: false,
+            fail_streak: 0,
+        }
     }
 
-    fn clip(&mut self) -> Option<&mut arboard::Clipboard> {
-        if self.inner.is_none() {
-            self.inner = arboard::Clipboard::new().ok();
+    fn primary_clip(&mut self) -> Option<&mut arboard::Clipboard> {
+        if self.primary.is_none() {
+            self.primary = arboard::Clipboard::new().ok();
         }
-        self.inner.as_mut()
+        self.primary.as_mut()
+    }
+
+    fn x11_clip(&mut self) -> Option<&mut arboard::Clipboard> {
+        if self.x11.is_none() {
+            std::env::var_os("DISPLAY")?; // no X11/XWayland to fall back to
+                                          // SAFETY of the env juggling: edition 2021, `remove_var` is
+                                          // a safe fn; the variable is restored before returning and
+                                          // no code here spawns a child process in between.
+            let saved = std::env::var_os("WAYLAND_DISPLAY");
+            std::env::remove_var("WAYLAND_DISPLAY");
+            let created = arboard::Clipboard::new().ok();
+            if let Some(v) = saved {
+                std::env::set_var("WAYLAND_DISPLAY", v);
+            }
+            self.x11 = created;
+        }
+        self.x11.as_mut()
     }
 
     pub fn set_text(&mut self, text: &str) {
-        if let Some(c) = self.clip() {
-            let _ = c.set_text(text.to_string());
+        // Write to the backend that has been reading successfully (it is
+        // the one the local apps actually see); try the other on error.
+        for use_x11 in [self.prefer_x11, !self.prefer_x11] {
+            let clip = if use_x11 {
+                self.x11_clip()
+            } else {
+                self.primary_clip()
+            };
+            if let Some(c) = clip {
+                if c.set_text(text.to_string()).is_ok() {
+                    self.prefer_x11 = use_x11;
+                    return;
+                }
+            }
         }
+        log::debug!("clipboard set_text failed on all backends");
     }
 
     pub fn get_text(&mut self) -> Option<String> {
-        self.clip().and_then(|c| c.get_text().ok())
+        for use_x11 in [self.prefer_x11, !self.prefer_x11] {
+            let result = {
+                let clip = if use_x11 {
+                    self.x11_clip()
+                } else {
+                    self.primary_clip()
+                };
+                clip.and_then(|c| c.get_text().ok())
+            };
+            if result.is_some() {
+                if self.prefer_x11 != use_x11 {
+                    log::debug!(
+                        "clipboard read via {} backend",
+                        if use_x11 { "X11" } else { "primary" }
+                    );
+                }
+                self.prefer_x11 = use_x11;
+                self.fail_streak = 0;
+                return result;
+            }
+        }
+        // Both backends failed/empty. After a streak, drop the instances
+        // so the next poll recreates them (a compositor restart can
+        // stale a cached instance); a merely empty clipboard just
+        // retries the same instances next poll.
+        self.fail_streak += 1;
+        if self.fail_streak >= 10 {
+            self.primary = None;
+            self.x11 = None;
+            self.fail_streak = 0;
+        }
+        None
     }
 }
 
@@ -764,6 +853,15 @@ impl App {
     pub fn on_wheel(&mut self, dx: f32, dy: f32) {
         self.wheel_delta += vec2(dx, dy);
         self.redraw_requested = true;
+    }
+
+    /// Focus gained: sync the clipboard immediately instead of waiting
+    /// for the next poll tick — the copy usually happened in another
+    /// app while this window was unfocused (and an occluded Wayland
+    /// window may not redraw, hence not poll, at all while hidden).
+    pub fn on_focus_gained(&mut self) {
+        self.last_clip_poll = None;
+        self.poll_system_clipboard();
     }
 
     /// Focus lost (window / viewport): release everything (PLAN §B.3).
@@ -1801,7 +1899,7 @@ impl App {
                         ui.label("ホイール倍率");
                         ui.vertical(|ui| {
                             ui.horizontal(|ui| {
-                                for m in [1u32, 2, 3, 5, 10] {
+                                for m in [1u32, 2, 3, 5, 10, 20, 50] {
                                     if ui
                                         .selectable_label(
                                             ed.draft.wheel_multiplier == m,
@@ -1816,9 +1914,20 @@ impl App {
                                     }
                                 }
                             });
+                            // Arbitrary value between the presets (1..=50):
+                            // ×20/×50 cover trackpad-like remote scrolling
+                            // where even ×10 still feels too slow.
+                            ui.horizontal(|ui| {
+                                ui.label("任意:");
+                                ui.add(
+                                    egui::DragValue::new(&mut ed.draft.wheel_multiplier)
+                                        .range(1..=50)
+                                        .prefix("×"),
+                                );
+                            });
                             ui.label(
                                 RichText::new(
-                                    "スクロールが小さく感じる場合は増やしてください (macOS では ×3〜×5 が目安)",
+                                    "スクロールが小さく感じる場合は増やしてください (macOS では ×3〜×5 が目安、物足りなければ ×20〜×50 も可)",
                                 )
                                 .weak()
                                 .small(),

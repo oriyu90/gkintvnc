@@ -590,7 +590,9 @@ impl GlintApp {
         }
         // ---- clipboard: local -> remote (change-only, never on connect) ----
         if self.store.settings.clipboard_sync && Instant::now() >= self.clip_poll_due {
-            self.clip_poll_due = Instant::now() + Duration::from_millis(500);
+            // 100 ms: copy-to-remote should feel immediate (matches the
+            // Linux edition); NSPasteboard reads are cheap.
+            self.clip_poll_due = Instant::now() + Duration::from_millis(100);
             let local = local_clipboard_text(&mut self.clipboard);
             if let Some(text) = local {
                 if !text.is_empty() && text.len() <= MAX_CUTTEXT_SEND {

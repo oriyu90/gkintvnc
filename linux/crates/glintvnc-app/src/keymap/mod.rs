@@ -75,6 +75,11 @@ pub struct Keymap {
     pub send_text_as_unicode: bool,
     /// Physical keys currently reported down → keysym actually sent.
     pressed: HashMap<KeyCode, u32>,
+    /// Local CapsLock toggle state (winit 0.30 ModifiersState has no caps
+    /// query). Toggled on each CapsLock press we see; used so letters
+    /// produce uppercase keysyms while CapsLock is on, even against
+    /// servers that ignore the remote CapsLock toggle.
+    caps_on: bool,
     /// Text each currently-held physical key is expected to echo, keyed by
     /// physical key. Kept until the key is *released* (not merely until the
     /// end of the frame): on some platforms the text event for a press can
@@ -115,6 +120,7 @@ impl Keymap {
             remaps,
             send_text_as_unicode: cfg.send_text_as_unicode,
             pressed: HashMap::new(),
+            caps_on: false,
             suppress_text: HashMap::new(),
             warnings,
         }
@@ -135,6 +141,9 @@ impl Keymap {
             if self.pressed.contains_key(&code) {
                 // Duplicate press (should not happen); ignore to avoid stuck keys.
                 return Vec::new();
+            }
+            if code == KeyCode::CapsLock {
+                self.caps_on = !self.caps_on;
             }
             self.pressed.insert(code, keysym);
         } else {
@@ -256,17 +265,30 @@ impl Keymap {
     #[allow(dead_code)] // exercised via unit tests; available for live reconfig
     pub fn reconfigure(&mut self, cfg: &KeymapConfig) {
         let mut new = Keymap::new(cfg);
+        new.caps_on = self.caps_on;
         new.pressed = std::mem::take(&mut self.pressed);
         new.suppress_text = std::mem::take(&mut self.suppress_text);
         *self = new;
     }
 
     fn map_keysym(&mut self, code: KeyCode, modifiers: ModifiersState) -> Option<u32> {
+        // Effective Shift: the modifiers snapshot can lag the physical
+        // Shift press by one event (ModifiersChanged ordering differs per
+        // platform), so also consult the keys we already track as held.
+        // Without this, Shift+A could be mapped before the snapshot knew
+        // Shift was down and arrived as lowercase 'a'.
+        // Consult the keysyms actually sent, not physical codes: a
+        // physical Shift remapped to Ctrl must not uppercase.
+        let shift_held = modifiers.shift_key()
+            || self
+                .pressed
+                .values()
+                .any(|k| *k == keysyms::SHIFT_L || *k == keysyms::SHIFT_R);
         // User remap wins over the preset table (per PLAN §B.5). A remap may
         // carry a Shift level ("base|shifted"): with Shift held it sends the
         // shifted keysym instead of the base (falling back to base).
         if let Some((base, shifted)) = self.remaps.get(&code).copied() {
-            return Some(if modifiers.shift_key() {
+            return Some(if shift_held {
                 shifted.unwrap_or(base)
             } else {
                 base
@@ -282,7 +304,12 @@ impl Keymap {
             }
         }
         let entry = self.table.get(&code)?;
-        if modifiers.shift_key() {
+        // CapsLock uppercases letters only (never symbols): when CapsLock
+        // is on, a letter key sends its Shift level (the uppercase
+        // keysym) even without Shift held.
+        let caps_letter =
+            self.caps_on && char::from_u32(entry.base).is_some_and(|c| c.is_ascii_lowercase());
+        if shift_held || caps_letter {
             Some(entry.shifted.unwrap_or(entry.base))
         } else {
             Some(entry.base)
@@ -1079,6 +1106,69 @@ mod tests {
     }
 
     #[test]
+    fn shift_letter_sends_uppercase_keysym() {
+        // Regression: letters had no Shift level, so Shift+A arrived as
+        // 'a' on keysym-driven servers (x11vnc -xkb, macOS Screen Sharing).
+        for preset in [Preset::Us104, Preset::Jp106, Preset::AppleJp] {
+            let mut km = Keymap::new(&cfg(preset));
+            assert_eq!(
+                km.handle_key(KeyCode::KeyA, true, SHIFT),
+                vec![(0x41, true)],
+                "{preset:?} Shift+A must send 'A'"
+            );
+            assert_eq!(
+                km.handle_key(KeyCode::KeyZ, true, SHIFT),
+                vec![(0x5a, true)],
+                "{preset:?} Shift+Z must send 'Z'"
+            );
+        }
+    }
+
+    #[test]
+    fn shift_letter_uses_tracked_shift_when_modifier_snapshot_lags() {
+        // ModifiersChanged can arrive after the letter press on some
+        // platforms; the physically-held Shift tracked by the keymap
+        // must still produce uppercase.
+        let mut km = Keymap::new(&cfg(Preset::Us104));
+        km.handle_key(KeyCode::ShiftLeft, true, NO_MODS);
+        assert_eq!(
+            km.handle_key(KeyCode::KeyB, true, NO_MODS),
+            vec![(0x42, true)],
+            "held Shift (stale snapshot) must still uppercase"
+        );
+        // Release of B must use the uppercase keysym that was sent.
+        assert_eq!(
+            km.handle_key(KeyCode::KeyB, false, NO_MODS),
+            vec![(0x42, false)]
+        );
+    }
+
+    #[test]
+    fn capslock_uppercases_letters_only() {
+        let mut km = Keymap::new(&cfg(Preset::Us104));
+        km.handle_key(KeyCode::CapsLock, true, NO_MODS);
+        km.handle_key(KeyCode::CapsLock, false, NO_MODS);
+        assert_eq!(
+            km.handle_key(KeyCode::KeyA, true, NO_MODS),
+            vec![(0x41, true)]
+        );
+        // Symbols are unaffected by CapsLock.
+        assert_eq!(
+            km.handle_key(KeyCode::Digit2, true, NO_MODS),
+            vec![(0x32, true)]
+        );
+        km.handle_key(KeyCode::KeyA, false, NO_MODS);
+        km.handle_key(KeyCode::Digit2, false, NO_MODS);
+        // Toggling CapsLock off restores lowercase.
+        km.handle_key(KeyCode::CapsLock, true, NO_MODS);
+        km.handle_key(KeyCode::CapsLock, false, NO_MODS);
+        assert_eq!(
+            km.handle_key(KeyCode::KeyA, true, NO_MODS),
+            vec![(0x61, true)]
+        );
+    }
+
+    #[test]
     fn release_uses_sent_keysym_even_if_preset_changed() {
         let mut km = Keymap::new(&cfg(Preset::Jp106));
         km.handle_key(KeyCode::BracketLeft, true, NO_MODS); // sent 0x40 '@'
@@ -1100,7 +1190,9 @@ mod tests {
         assert_eq!(km.pressed_count(), 3);
         let mut ev = km.release_all();
         ev.sort();
-        assert_eq!(ev, vec![(0x63, false), (0xffe1, false), (0xffe3, false)]);
+        // KeyC was pressed while ShiftLeft was held, so it sent the
+        // uppercase keysym 'C' (0x43) — releases must use what was sent.
+        assert_eq!(ev, vec![(0x43, false), (0xffe1, false), (0xffe3, false)]);
         assert_eq!(km.pressed_count(), 0);
         // Second release-all sends nothing (no stuck keys).
         assert!(km.release_all().is_empty());

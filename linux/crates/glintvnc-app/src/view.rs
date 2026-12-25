@@ -83,8 +83,10 @@ impl Default for WheelState {
 
 /// Hard cap on queued wheel presses: a fling gesture must not flood the
 /// net channel with thousands of stalenotches (display lag). Excess
-/// notches are dropped (accumulator still consumed).
-const MAX_PENDING_WHEEL: usize = 100;
+/// notches are dropped (accumulator still consumed). Sized so a single
+/// notch at the maximum ×50 multiplier (50 presses) plus a fast second
+/// notch still fits without truncation.
+const MAX_PENDING_WHEEL: usize = 250;
 
 impl WheelState {
     fn push_n(&mut self, button: u8, n: u32) {
