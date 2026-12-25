@@ -654,10 +654,84 @@ fn update_request_message(incremental: bool, x: u16, y: u16, w: u16, h: u16) -> 
 /// non-ASCII text. Prefer UTF-8 when the payload is valid UTF-8;
 /// fall back to 1:1 Latin-1 mapping for genuine Latin-1 servers
 /// (e.g. a lone 0xE9 byte is invalid UTF-8 and becomes 'é').
+///
+/// x11vnc additionally encodes every character above Latin-1 as a
+/// literal `＼uXXXX` ASCII escape in ServerCutText (its clipboard
+/// conversion to the spec's Latin-1 wire format), so Japanese arrives
+/// as e.g. `\u30ea\u30af\u30a8\u30b9\u30c8`. Those escapes are undone
+/// by `unescape_unicode_escapes` so the local clipboard gets the real
+/// text. (Trade-off: genuine text that literally contains `\uXXXX`
+/// sequences is also unescaped — in practice that pattern on the wire
+/// overwhelmingly comes from the x11vnc conversion.)
 fn decode_cut_text(bytes: &[u8]) -> String {
-    match std::str::from_utf8(bytes) {
+    let decoded = match std::str::from_utf8(bytes) {
         Ok(s) => s.to_string(),
         Err(_) => bytes.iter().map(|&b| char::from(b)).collect(),
+    };
+    unescape_unicode_escapes(&decoded)
+}
+
+/// Undo `\uXXXX` escapes (the form x11vnc emits for characters above
+/// Latin-1), including UTF-16 surrogate pairs (`\uD83D\uDE00`).
+/// Sequences that are not exactly four hex digits, lone surrogates,
+/// and a trailing lone backslash are left untouched. Text without
+/// any valid escape is returned unchanged (zero-allocation fast
+/// path is not taken — the scan is linear and clipboard payloads
+/// are small).
+fn unescape_unicode_escapes(text: &str) -> String {
+    if !text.as_bytes().contains(&b'\\') {
+        return text.to_string();
+    }
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    let mut changed = false;
+    // Parse `\uXXXX` starting at `pos` (bytes[pos] == '\\').
+    fn parse_escape(bytes: &[u8], pos: usize) -> Option<u32> {
+        if bytes.get(pos + 1) != Some(&b'u') {
+            return None;
+        }
+        let digits = bytes.get(pos + 2..pos + 6)?;
+        let hex = std::str::from_utf8(digits).ok()?;
+        u32::from_str_radix(hex, 16).ok()
+    }
+    while i < bytes.len() {
+        if bytes[i] == b'\\' {
+            if let Some(cp) = parse_escape(bytes, i) {
+                if (0xd800..0xdc00).contains(&cp) {
+                    // High surrogate: try to pair with a following
+                    // `\uDC00..\uDFFF` escape.
+                    if let Some(lo) = parse_escape(bytes, i + 6) {
+                        if (0xdc00..0xe000).contains(&lo) {
+                            let c = 0x10000 + ((cp - 0xd800) << 10) + (lo - 0xdc00);
+                            if let Some(ch) = char::from_u32(c) {
+                                out.push(ch);
+                                i += 12;
+                                changed = true;
+                                continue;
+                            }
+                        }
+                    }
+                    // Lone surrogate: keep the escape literally.
+                } else if let Some(ch) = char::from_u32(cp) {
+                    out.push(ch);
+                    i += 6;
+                    changed = true;
+                    continue;
+                }
+            }
+        }
+        // Not a (valid) escape: copy one char verbatim. `i` is always
+        // on a char boundary here (escapes are ASCII, and we advance
+        // by whole chars), so slicing is safe.
+        let ch_len = text[i..].chars().next().map_or(1, |c| c.len_utf8());
+        out.push_str(&text[i..i + ch_len]);
+        i += ch_len;
+    }
+    if changed {
+        out
+    } else {
+        text.to_string()
     }
 }
 

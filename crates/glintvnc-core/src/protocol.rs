@@ -392,10 +392,66 @@ fn vnc_challenge(challenge: &[u8; 16], password: &str) -> [u8; 16] {
 }
 /// CutText payload: try UTF-8 first (TigerVNC and other modern implementations),
 /// fall back to ISO-8859-1 (RFC 6143 mandates Latin-1 as the wire text encoding).
+/// x11vnc encodes characters above Latin-1 as literal `\uXXXX` escapes on
+/// the wire; undo those so Japanese text is not pasted as escapes.
 fn decode_cuttext(bytes: &[u8]) -> String {
-    match std::str::from_utf8(bytes) {
+    let decoded = match std::str::from_utf8(bytes) {
         Ok(s) => s.to_owned(),
         Err(_) => bytes.iter().map(|&b| char::from(b)).collect(),
+    };
+    unescape_unicode_escapes(&decoded)
+}
+
+/// Undo `\uXXXX` escapes (incl. UTF-16 surrogate pairs); malformed or
+/// lone-surrogate escapes are left literal. Mirrors the Linux edition's
+/// `rfb-protocol` decoder — keep the two in sync.
+fn unescape_unicode_escapes(text: &str) -> String {
+    if !text.as_bytes().contains(&b'\\') {
+        return text.to_string();
+    }
+    let bytes = text.as_bytes();
+    fn parse_escape(bytes: &[u8], pos: usize) -> Option<u32> {
+        if bytes.get(pos + 1) != Some(&b'u') {
+            return None;
+        }
+        let digits = bytes.get(pos + 2..pos + 6)?;
+        let hex = std::str::from_utf8(digits).ok()?;
+        u32::from_str_radix(hex, 16).ok()
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    let mut changed = false;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' {
+            if let Some(cp) = parse_escape(bytes, i) {
+                if (0xd800..0xdc00).contains(&cp) {
+                    if let Some(lo) = parse_escape(bytes, i + 6) {
+                        if (0xdc00..0xe000).contains(&lo) {
+                            let c = 0x10000 + ((cp - 0xd800) << 10) + (lo - 0xdc00);
+                            if let Some(ch) = char::from_u32(c) {
+                                out.push(ch);
+                                i += 12;
+                                changed = true;
+                                continue;
+                            }
+                        }
+                    }
+                } else if let Some(ch) = char::from_u32(cp) {
+                    out.push(ch);
+                    i += 6;
+                    changed = true;
+                    continue;
+                }
+            }
+        }
+        let ch_len = text[i..].chars().next().map_or(1, |c| c.len_utf8());
+        out.push_str(&text[i..i + ch_len]);
+        i += ch_len;
+    }
+    if changed {
+        out
+    } else {
+        text.to_string()
     }
 }
 
@@ -1072,6 +1128,22 @@ mod tests {
         assert!(is_loopback("localhost"));
         assert!(is_loopback("::1"));
         assert!(!is_loopback("example.com"));
+    }
+    #[test]
+    fn cuttext_unescapes_x11vnc_unicode_escapes() {
+        // x11vnc sends non-Latin-1 chars as literal \uXXXX escapes.
+        assert_eq!(
+            decode_cuttext("\\u30ea\\u30af\\u30a8\\u30b9\\u30c8ABC".as_bytes()),
+            "リクエストABC"
+        );
+        // Surrogate pair + malformed escape left literal.
+        assert_eq!(
+            decode_cuttext("\\uD83D\\uDE00 \\uZZZZ".as_bytes()),
+            "\u{1f600} \\uZZZZ"
+        );
+        // Plain UTF-8 and Latin-1 fallback unchanged.
+        assert_eq!(decode_cuttext("日本語".as_bytes()), "日本語");
+        assert_eq!(decode_cuttext(&[0x61, 0xE9]), "a\u{e9}");
     }
     #[test]
     fn challenge_is_deterministic() {

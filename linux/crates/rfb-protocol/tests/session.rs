@@ -45,6 +45,18 @@ fn server_cut_text_reaches_client() {
         write_all(s, &[3, 0, 0, 0]);
         write_all(s, &u32b(jp.len() as u32));
         write_all(s, jp.as_bytes());
+        // x11vnc's Latin-1 wire conversion: non-Latin-1 chars arrive as
+        // literal \uXXXX escapes -> must be unescaped to the real text.
+        let esc =
+            "\\u30ea\\u30af\\u30a8\\u30b9\\u30c8\\u306e\\u8a73\\u7d30\\u30c6\\u30b9\\u30c8ABC";
+        write_all(s, &[3, 0, 0, 0]);
+        write_all(s, &u32b(esc.len() as u32));
+        write_all(s, esc.as_bytes());
+        // Surrogate pair escape (emoji) + a malformed escape left literal.
+        let misc = "\\uD83D\\uDE00 \\uZZZZ \\u12";
+        write_all(s, &[3, 0, 0, 0]);
+        write_all(s, &u32b(misc.len() as u32));
+        write_all(s, misc.as_bytes());
     });
     let mut session = Session::connect(&test_cfg(port)).unwrap();
     let ev = poll_until(&mut session, |e| matches!(e, Event::ClipboardText(_)), 3000).unwrap();
@@ -53,6 +65,16 @@ fn server_cut_text_reaches_client() {
     assert_eq!(ev, Event::ClipboardText("a\u{e9}".to_string()));
     let ev = poll_until(&mut session, |e| matches!(e, Event::ClipboardText(_)), 3000).unwrap();
     assert_eq!(ev, Event::ClipboardText("こんにちは世界".to_string()));
+    let ev = poll_until(&mut session, |e| matches!(e, Event::ClipboardText(_)), 3000).unwrap();
+    assert_eq!(
+        ev,
+        Event::ClipboardText("リクエストの詳細テストABC".to_string())
+    );
+    let ev = poll_until(&mut session, |e| matches!(e, Event::ClipboardText(_)), 3000).unwrap();
+    assert_eq!(
+        ev,
+        Event::ClipboardText("\u{1f600} \\uZZZZ \\u12".to_string())
+    );
 }
 
 #[test]
