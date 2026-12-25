@@ -99,7 +99,10 @@ A mock RFB server for smoke tests lives at `tests/mock_rfb.py`
 - Tight **gradient** filter rectangles are not decoded (the connection is
   dropped and auto-reconnects); Tight JPEG is supported.
 - Japanese IME composition is not fully supported (unicode keysym fallback).
-- Clipboard text is ISO 8859-1 only (per the RFB spec).
+- Clipboard text is sent as UTF-8 and received as UTF-8 when valid
+  (falling back to Latin-1), so Japanese text survives on modern
+  servers (x11vnc, macOS Screen Sharing); strict Latin-1-only servers
+  will mangle non-Latin-1 text.
 - The server-painted cursor is shown; the Cursor pseudo-encoding is not
   requested.
 - Wayland-native sessions work through XWayland (winit/glutin GLX/EGL).

@@ -224,10 +224,12 @@ VNC ボタン 4/5 (横方向 6/7) として送られます。
   「↻ 再接続」(バックオフを即時リセット) / 「⏹ 切断」 /
   「再描画」(非インクリメンタル全更新要求、Ctrl+R/F5 相当) ボタンがあります。
 - クリップボードは接続中、常に双方向で共有されます。サーバーからの
-  ClientCutText をローカルクリップボードへ、ローカルのコピーをサーバーへ
-  送ります (直近送信文を保持するループ防止付き)。
-  テキストは RFB 仕様どおり ISO 8859-1 として送受信されます
-  (U+00FF 超 の文字は `?` になります)。
+  ServerCutText をローカルクリップボードへ、ローカルのコピーをサーバーへ
+  送ります (直近送信文を保持するループ防止付き)。ローカルのコピーは
+  100ms 間隔のポーリングとウィンドウへのフォーカス回復時に即時同期され、
+  Wayland / X11 (XWayland) の両バックエンドを自動で切り替えて読みます。
+  テキストは UTF-8 で送受信されます (受信時は UTF-8 優先、無効な場合は
+  Latin-1 へフォールバック) ため、日本語もそのまま往復します。
 
 ## ⚠ セキュリティに関する注意
 
@@ -296,7 +298,8 @@ WINIT_UNIX_BACKEND=x11 glintvnc-app
 - **日本語 IME は非対応** (オリジナルの GlintVNC と同様)。`Event::Text` /
   IME 確定文字は「Unicode keysym として送る」トグル (既定 on) で送られますが、
   リモート側の IME との組み合わせは完全ではありません。
-- クリップボードは ISO 8859-1 のみ (RFB 仕様)。
+- クリップボードは UTF-8 で送受信します (受信時は Latin-1 へフォールバック)。
+  厳密に Latin-1 のみのサーバーでは日本語などは文字化けします。
 - カーソル疑似エンコーディングは要求しません。サーバーがフレームバッファに
   描画するカーソルがそのまま表示されます。
 - Wayland ネイティブは未対応 (XWayland 経由で動作)。
@@ -306,7 +309,7 @@ WINIT_UNIX_BACKEND=x11 glintvnc-app
 ## 開発者向け
 
 ```sh
-cargo test --workspace          # 207 テスト (rfb-protocol + glintvnc-app)
+cargo test --workspace          # 216 テスト (rfb-protocol + glintvnc-app)
 cargo clippy --workspace --all-targets -- -D warnings
 cargo build --release
 ```
