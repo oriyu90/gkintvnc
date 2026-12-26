@@ -6,7 +6,7 @@ A native VNC viewer for **Intel x86_64 Macs (macOS 13 Ventura or later)**, writt
 - **License:** MIT — see [LICENSE](LICENSE) for the full text and third-party notices
 - **Repository:** https://github.com/oriyu90/gkintvnc
 - **Release:** https://github.com/oriyu90/gkintvnc/releases/tag/v1.0.0
-- **Website:** https://studio-rizi.pages.dev/projects/gkintvnc/
+- **Website:** https://yukiorita.pages.dev/projects/gkintvnc/
 
 ## What it does
 
@@ -47,4 +47,4 @@ The same binary provides `profiles`, `settings`, `secret`, `probe` and `connect`
 
 ## Support
 
-Bug reports and announcements: [Discord](https://discord.gg/x7KXhNTD8M) · [GitHub Issues](https://github.com/oriyu90/gkintvnc/issues) · [X](https://x.com/InovateofRIZI) · [Studio Rizi](https://studio-rizi.pages.dev/)
+Bug reports and announcements: [Discord](https://discord.gg/x7KXhNTD8M) · [GitHub Issues](https://github.com/oriyu90/gkintvnc/issues) · [X](https://x.com/InovateofRIZI) · [Studio Rizi](https://yukiorita.pages.dev/)

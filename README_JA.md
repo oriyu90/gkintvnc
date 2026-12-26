@@ -6,7 +6,7 @@
 - **ライセンス:** MIT — 全文とサードパーティライセンスは [LICENSE](LICENSE) を参照
 - **リポジトリ:** https://github.com/oriyu90/gkintvnc
 - **リリース:** https://github.com/oriyu90/gkintvnc/releases/tag/v1.0.0
-- **紹介サイト:** https://studio-rizi.pages.dev/projects/gkintvnc/
+- **紹介サイト:** https://yukiorita.pages.dev/projects/gkintvnc/
 
 ## できること
 
@@ -47,4 +47,4 @@ Rust 1.100 以降（`x86_64-apple-darwin` ターゲット）と macOS 13 SDK が
 
 ## サポート
 
-バグ報告・告知: [Discord](https://discord.gg/x7KXhNTD8M) · [GitHub Issues](https://github.com/oriyu90/gkintvnc/issues) · [X](https://x.com/InovateofRIZI) · [Studio Rizi](https://studio-rizi.pages.dev/)
+バグ報告・告知: [Discord](https://discord.gg/x7KXhNTD8M) · [GitHub Issues](https://github.com/oriyu90/gkintvnc/issues) · [X](https://x.com/InovateofRIZI) · [Studio Rizi](https://yukiorita.pages.dev/)

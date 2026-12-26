@@ -29,7 +29,7 @@ ARCH="amd64"
 SECTION="net"
 PRIORITY="optional"
 MAINTAINER="GlintVNC for Linux"
-HOMEPAGE="https://studio-rizi.pages.dev/projects/gkintvnc/"
+HOMEPAGE="https://yukiorita.pages.dev/projects/gkintvnc/"
 # libc6 >= 2.36 = Debian 12 (bookworm) baseline; keep for Debian 13 target.
 DEPENDS="libc6 (>= 2.36), libgcc-s1, libdbus-1-3, libx11-6, libxkbcommon0, libwayland-client0, libgl1, libegl1"
 
@@ -83,7 +83,7 @@ install -m 0644 "$REPO_ROOT/README.md" "$STAGE/usr/share/doc/$PKG/README.md"
 cat > "$STAGE/usr/share/doc/$PKG/copyright" <<'EOF'
 Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
 Upstream-Name: glintvnc-linux
-Source: https://studio-rizi.pages.dev/projects/gkintvnc/
+Source: https://yukiorita.pages.dev/projects/gkintvnc/
 Comment: This package is a from-scratch Linux implementation of GlintVNC,
  using the original GlintVNC (Studio Rizi, MIT) as the reference
  specification. Thanks to the original author.

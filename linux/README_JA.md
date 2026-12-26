@@ -7,7 +7,7 @@ Debian 13 (trixie) 向けの軽量 VNC ビューア。RFB 3.3 / 3.7 / 3.8 と VN
 - **Author:** Yuki_Orita (折田悠希 / おりたゆうき)
 - **License:** MIT — 全文とサードパーティ通知は [LICENSE](LICENSE) を参照
 - **Repository:** https://github.com/oriyu90/gkintvnc (`linux/` ディレクトリ)
-- **Website:** https://studio-rizi.pages.dev/projects/gkintvnc/
+- **Website:** https://yukiorita.pages.dev/projects/gkintvnc/
 - **English README:** [README.md](README.md)
 
 macOS 版オリジナル **GlintVNC** (Studio Rizi / Yuki_Orita, MIT) の Linux 版です。
@@ -319,4 +319,4 @@ cargo build --release
 ## ライセンス
 
 MIT License。オリジナルの **GlintVNC (Studio Rizi)** を参考仕様としており、
-その作者に感謝します (https://studio-rizi.pages.dev/projects/gkintvnc/)。
+その作者に感謝します (https://yukiorita.pages.dev/projects/gkintvnc/)。

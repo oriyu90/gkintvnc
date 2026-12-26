@@ -9,7 +9,7 @@ Japanese/Apple layouts.
 - **Author:** Yuki_Orita (折田悠希 / おりたゆうき)
 - **License:** MIT — see [LICENSE](LICENSE) for the full text and third-party notices
 - **Repository:** https://github.com/oriyu90/gkintvnc (`linux/` directory)
-- **Website (macOS + Linux):** https://studio-rizi.pages.dev/projects/gkintvnc/
+- **Website (macOS + Linux):** https://yukiorita.pages.dev/projects/gkintvnc/
 - **Japanese README:** [README_JA.md](README_JA.md)
 
 > **Security note:** RFB itself is unencrypted — screen contents, input and the
@@ -112,4 +112,4 @@ A mock RFB server for smoke tests lives at `tests/mock_rfb.py`
 
 Bug reports and announcements: [Discord](https://discord.gg/x7KXhNTD8M) ·
 [GitHub](https://github.com/oriyu90/gkintvnc/issues) ·
-[X](https://x.com/InovateofRIZI) · [Studio Rizi](https://studio-rizi.pages.dev/)
+[X](https://x.com/InovateofRIZI) · [Studio Rizi](https://yukiorita.pages.dev/)
